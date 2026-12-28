@@ -1,0 +1,11 @@
+bin/
+internal/webui/dist/
+dist-pages/
+/node_modules/
+web/node_modules/
+cmd/riftsensei/*.syso
+*.env
+.env*
+personal-credentials.env
+.DS_Store
+*.log
