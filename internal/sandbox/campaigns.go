@@ -1,10 +1,12 @@
 package sandbox
 
 import (
+	"fmt"
 	"math"
 	"sort"
 
 	"riftsensei/internal/contracts"
+	"riftsensei/internal/gamedata"
 )
 
 // Canonical Summoner's Rift coordinates (0..15000).
@@ -138,6 +140,7 @@ func simulateMatch(sp matchSpec) contracts.MatchDetail {
 	// Sort events deterministically by timestamp then id.
 	events := make([]contracts.MatchEvent, len(sp.events))
 	copy(events, sp.events)
+	events = enrichSandboxWards(sp, events)
 	sort.Slice(events, func(i, j int) bool {
 		if events[i].TimestampSec != events[j].TimestampSec {
 			return events[i].TimestampSec < events[j].TimestampSec
@@ -389,6 +392,8 @@ func simulateMatch(sp matchSpec) contracts.MatchDetail {
 		}
 	}
 
+	enrichSandboxParticipants(sp, pInfos, samples)
+
 	focalInfo := pInfos[sp.focalId-1]
 	oppInfo := pInfos[sp.oppId-1]
 
@@ -431,6 +436,343 @@ func fountainFor(side string) vec2 {
 		return blueFountain
 	}
 	return redFountain
+}
+
+func enrichSandboxParticipants(sp matchSpec, pInfos []contracts.ParticipantInfo, samples []contracts.TimelineSample) {
+	if len(pInfos) == 0 {
+		return
+	}
+	finalGoldByID := make(map[int]int, len(pInfos))
+	if len(samples) > 0 {
+		last := samples[len(samples)-1]
+		for _, ps := range last.Participants {
+			finalGoldByID[ps.ParticipantId] = ps.TotalGold
+		}
+	}
+
+	durMin := math.Max(1.0, float64(sp.durationSec)/60.0)
+	var blueDmg, redDmg int
+
+	for i := range pInfos {
+		p := &pInfos[i]
+		s1, s2 := sandboxSpellsFor(p.Role, p.ChampionKey)
+		p.Spell1Id = s1
+		p.Spell2Id = s2
+		p.Spell1NameCn, _ = gamedata.LookupSummonerSpell(s1)
+		p.Spell2NameCn, _ = gamedata.LookupSummonerSpell(s2)
+
+		ks := sandboxKeystoneFor(p.Role, p.ChampionKey)
+		p.KeystoneId = ks
+		p.KeystoneNameCn = gamedata.LookupKeystone(ks)
+
+		tr := sandboxTrinketFor(p.Role)
+		p.TrinketItemId = tr
+		p.TrinketNameCn = gamedata.LookupTrinket(tr)
+
+		finalGold := finalGoldByID[p.ParticipantId]
+		if finalGold <= 0 {
+			finalGold = 10000
+		}
+		p.FinalGold = finalGold
+
+		// Deterministic pseudo-jitter in [-0.07, +0.07].
+		hash := (sp.seed*31 + p.ParticipantId*17 + p.ChampionId*7) % 15
+		if hash < 0 {
+			hash = -hash
+		}
+		jitter := float64(hash-7) * 0.01
+
+		baseDPM := 560.0
+		baseTPM := 780.0
+		baseVSPM := 1.0
+		switch p.Role {
+		case "TOP":
+			baseDPM, baseTPM, baseVSPM = 650, 1140, 0.85
+		case "JUNGLE":
+			baseDPM, baseTPM, baseVSPM = 570, 1080, 1.32
+		case "MID":
+			baseDPM, baseTPM, baseVSPM = 790, 670, 1.02
+		case "ADC":
+			baseDPM, baseTPM, baseVSPM = 840, 610, 0.82
+		case "SUPPORT":
+			baseDPM, baseTPM, baseVSPM = 300, 790, 2.38
+		}
+		if sandboxIsTankOrBruiser(p.ChampionKey) {
+			baseTPM *= 1.18
+		}
+
+		dmgMult := 0.86 + float64(p.FinalKills)*0.068 + float64(p.FinalAssists)*0.016 - float64(p.FinalDeaths)*0.018 + jitter
+		dmgMult = clamp(dmgMult, 0.62, 1.65)
+		p.DamageDealt = int(math.Round(baseDPM*durMin*dmgMult/10.0)) * 10
+
+		takenMult := 0.88 + float64(p.FinalDeaths)*0.055 + float64(p.FinalKills)*0.012 + jitter*0.7
+		takenMult = clamp(takenMult, 0.72, 1.65)
+		p.DamageTaken = int(math.Round(baseTPM*durMin*takenMult/10.0)) * 10
+
+		vs := baseVSPM*durMin*(0.92+jitter*0.9) + float64(p.FinalAssists)*0.4
+		p.VisionScore = int(math.Round(clamp(vs, 12, 110)))
+
+		if p.Side == "blue" {
+			blueDmg += p.DamageDealt
+		} else {
+			redDmg += p.DamageDealt
+		}
+	}
+
+	for i := range pInfos {
+		p := &pInfos[i]
+		teamDmg := blueDmg
+		if p.Side == "red" {
+			teamDmg = redDmg
+		}
+		if teamDmg > 0 {
+			p.DamageSharePct = math.Round(float64(p.DamageDealt)/float64(teamDmg)*1000.0) / 10.0
+		}
+		denom := p.FinalGold
+		if denom < 1 {
+			denom = 1
+		}
+		p.DamagePerGoldPct = math.Round(float64(p.DamageDealt)/float64(denom)*1000.0) / 10.0
+	}
+}
+
+func sandboxSpellsFor(role, champKey string) (int, int) {
+	switch role {
+	case "JUNGLE":
+		return 4, 11 // 闪现 + 惩戒
+	case "TOP":
+		if champKey == "Renekton" {
+			return 4, 14 // 闪现 + 引燃
+		}
+		return 4, 12 // 闪现 + 传送
+	case "MID":
+		if champKey == "Ahri" {
+			return 4, 14 // 闪现 + 引燃
+		}
+		return 4, 12 // 闪现 + 传送
+	case "ADC":
+		if champKey == "Jinx" || champKey == "Caitlyn" || champKey == "Ezreal" {
+			return 4, 21 // 闪现 + 屏障
+		}
+		return 4, 7 // 闪现 + 治疗
+	case "SUPPORT":
+		if champKey == "Lulu" || champKey == "Braum" {
+			return 4, 3 // 闪现 + 虚弱
+		}
+		return 4, 14 // 闪现 + 引燃
+	default:
+		return 4, 12
+	}
+}
+
+func sandboxKeystoneFor(role, champKey string) int {
+	switch champKey {
+	case "Aatrox", "Renekton", "LeeSin", "JarvanIV", "Vi", "Lillia":
+		return 8010 // 征服者
+	case "Jax", "Nocturne", "Azir", "Jinx", "Varus":
+		return 8008 // 致命节奏
+	case "Graves", "Caitlyn":
+		return 8021 // 迅捷步法
+	case "Shyvana", "Ezreal":
+		return 8005 // 强攻
+	case "Chogath", "Orianna":
+		return 8230 // 相位猛冲
+	case "Ahri":
+		return 8112 // 电刑
+	case "Syndra", "Khazix":
+		return 8369 // 先攻
+	case "Viktor":
+		return 8229 // 奥术彗星
+	case "Kaisa", "XinZhao":
+		return 9923 // 丛刃
+	case "Gnar", "KSante":
+		return 8437 // 不灭之握
+	case "Nautilus", "Thresh", "Leona":
+		return 8439 // 余震
+	case "Braum":
+		return 8465 // 守护者
+	case "Lulu":
+		return 8214 // 艾黎
+	}
+	switch role {
+	case "JUNGLE", "TOP":
+		return 8010
+	case "MID":
+		return 8229
+	case "ADC":
+		return 8008
+	default:
+		return 8439
+	}
+}
+
+func sandboxTrinketFor(role string) int {
+	switch role {
+	case "JUNGLE", "SUPPORT":
+		return 3364 // 神谕透镜
+	case "ADC", "MID":
+		return 3363 // 远见改造
+	default:
+		return 3340 // 监视图腾
+	}
+}
+
+func sandboxIsTankOrBruiser(champKey string) bool {
+	switch champKey {
+	case "Chogath", "KSante", "Nautilus", "Leona", "Braum", "JarvanIV", "Aatrox", "Renekton", "Vi", "XinZhao", "Gnar", "Thresh":
+		return true
+	default:
+		return false
+	}
+}
+
+func enrichSandboxWards(sp matchSpec, existing []contracts.MatchEvent) []contracts.MatchEvent {
+	// Enrich any hand-authored WARD events with WardType, VisionRadius, and ExpiresAtSec.
+	for i := range existing {
+		ev := &existing[i]
+		if ev.Type != "WARD" {
+			continue
+		}
+		if ev.WardType == "" {
+			if ev.Id == "m1_w2" {
+				ev.WardType = "CONTROL_WARD"
+			} else {
+				ev.WardType = "YELLOW_TRINKET"
+			}
+		}
+		if ev.VisionRadius <= 0 {
+			if ev.WardType == "BLUE_TRINKET" {
+				ev.VisionRadius = 500
+			} else {
+				ev.VisionRadius = 900
+			}
+		}
+		if ev.ExpiresAtSec <= 0 {
+			switch ev.WardType {
+			case "CONTROL_WARD":
+				ev.ExpiresAtSec = sp.durationSec + 60
+			case "BLUE_TRINKET":
+				ev.ExpiresAtSec = ev.TimestampSec + 60
+			default:
+				ev.ExpiresAtSec = ev.TimestampSec + 90
+			}
+		}
+	}
+
+	type wardBlueprint struct {
+		t        int
+		side     string
+		actorID  int
+		x, y     float64
+		wardType string
+		label    string
+		earlyCut int // if > 0, simulate early sweep truncation (expires at t + earlyCut)
+	}
+
+	shift := (sp.seed % 3) * 10
+	blueJG, blueSup, blueADC := 2, 5, 4
+	redJG, redSup, redADC := 7, 10, 9
+
+	blueprints := []wardBlueprint{
+		// Early river & jungle entrance wards
+		{t: 125 + shift, side: "blue", actorID: blueSup, x: 10950, y: 3150, wardType: "YELLOW_TRINKET", label: "下河道草眼"},
+		{t: 135 + shift, side: "red", actorID: redSup, x: 9650, y: 3950, wardType: "YELLOW_TRINKET", label: "小龙河道眼"},
+		{t: 195 + shift, side: "red", actorID: redJG, x: 6450, y: 8900, wardType: "YELLOW_TRINKET", label: "上半区入口眼", earlyCut: 45},
+		{t: 255 + shift, side: "blue", actorID: blueJG, x: 8650, y: 5650, wardType: "YELLOW_TRINKET", label: "蓝方三角草眼"},
+
+		// Dragon pit & river brush control wars
+		{t: 300 + shift, side: "blue", actorID: blueSup, x: 9400, y: 4650, wardType: "CONTROL_WARD", label: "小龙坑真眼", earlyCut: 160},
+		{t: 310 + shift, side: "red", actorID: redSup, x: 10450, y: 4950, wardType: "CONTROL_WARD", label: "下河蟹真眼"},
+		{t: 445 + shift, side: "blue", actorID: blueJG, x: 4750, y: 9550, wardType: "YELLOW_TRINKET", label: "巢虫河道眼"},
+		{t: 460 + shift, side: "red", actorID: redJG, x: 5450, y: 10900, wardType: "CONTROL_WARD", label: "大龙坑口真眼", earlyCut: 190},
+
+		// Mid-game river & jungle vision
+		{t: 690 + shift, side: "blue", actorID: blueSup, x: 8300, y: 6300, wardType: "YELLOW_TRINKET", label: "中路下河眼"},
+		{t: 710 + shift, side: "red", actorID: redSup, x: 6750, y: 8350, wardType: "YELLOW_TRINKET", label: "中路上河眼", earlyCut: 38},
+		{t: 880 + shift, side: "blue", actorID: blueADC, x: 10100, y: 4200, wardType: "BLUE_TRINKET", label: "远见探龙坑"},
+		{t: 900 + shift, side: "red", actorID: redADC, x: 4850, y: 10150, wardType: "BLUE_TRINKET", label: "远见探先锋"},
+
+		// Late-game Baron / Dragon control & Blue Trinket checks
+		{t: 1120 + shift, side: "blue", actorID: blueSup, x: 9850, y: 4900, wardType: "CONTROL_WARD", label: "龙魂区真眼"},
+		{t: 1140 + shift, side: "red", actorID: redSup, x: 11050, y: 5500, wardType: "YELLOW_TRINKET", label: "蓝区通道眼"},
+		{t: 1290 + shift, side: "blue", actorID: blueADC, x: 5200, y: 10250, wardType: "BLUE_TRINKET", label: "远见探大龙"},
+		{t: 1310 + shift, side: "red", actorID: redSup, x: 4400, y: 10550, wardType: "CONTROL_WARD", label: "大龙后墙真眼"},
+		{t: 1490 + shift, side: "blue", actorID: blueSup, x: 5650, y: 9700, wardType: "CONTROL_WARD", label: "上河道真眼"},
+		{t: 1510 + shift, side: "red", actorID: redADC, x: 9750, y: 4650, wardType: "BLUE_TRINKET", label: "远见照小龙"},
+	}
+
+	// Ensure focal pivot windows also enjoy fresh active wards so V fog shines at Rank 1/2/3.
+	for idx, pv := range sp.pivots {
+		if pv.TimestampSec >= 60 {
+			wt := "BLUE_TRINKET"
+			actor := blueADC
+			if sp.focalSide == "red" {
+				actor = redADC
+			}
+			if idx == 0 {
+				wt = "CONTROL_WARD"
+				actor = blueSup
+				if sp.focalSide == "red" {
+					actor = redSup
+				}
+			}
+			blueprints = append(blueprints, wardBlueprint{
+				t:        pv.TimestampSec - 20,
+				side:     sp.focalSide,
+				actorID:  actor,
+				x:        clamp(pv.CameraX+260, 1200, 13800),
+				y:        clamp(pv.CameraY-220, 1200, 13800),
+				wardType: wt,
+				label:    "关键团视野",
+			})
+			opp := oppositeSide(sp.focalSide)
+			oppSup := redSup
+			if opp == "blue" {
+				oppSup = blueSup
+			}
+			blueprints = append(blueprints, wardBlueprint{
+				t:        pv.TimestampSec - 15,
+				side:     opp,
+				actorID:  oppSup,
+				x:        clamp(pv.CameraX-320, 1200, 13800),
+				y:        clamp(pv.CameraY+260, 1200, 13800),
+				wardType: "YELLOW_TRINKET",
+				label:    "敌方河道眼",
+			})
+		}
+	}
+
+	for idx, wb := range blueprints {
+		if wb.t < 30 || wb.t > sp.durationSec-20 {
+			continue
+		}
+		radius := 900.0
+		expires := wb.t + 90
+		switch wb.wardType {
+		case "CONTROL_WARD":
+			expires = sp.durationSec + 60
+		case "BLUE_TRINKET":
+			radius = 500.0
+			expires = wb.t + 60
+		}
+		if wb.earlyCut > 0 && wb.t+wb.earlyCut < expires {
+			expires = wb.t + wb.earlyCut
+		}
+		existing = append(existing, contracts.MatchEvent{
+			Id:           fmt.Sprintf("sb_w_%d_%d", sp.seed, idx+1),
+			TimestampSec: wb.t,
+			Type:         "WARD",
+			Side:         wb.side,
+			ActorId:      wb.actorID,
+			X:            wb.x,
+			Y:            wb.y,
+			LabelCn:      wb.label,
+			WardType:     wb.wardType,
+			ExpiresAtSec: expires,
+			VisionRadius: radius,
+		})
+	}
+	return existing
 }
 
 func respawnSeconds(t int) int {

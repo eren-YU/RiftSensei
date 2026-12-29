@@ -15,7 +15,7 @@ import (
 	"riftsensei/internal/store"
 )
 
-const AppVersion = "v1.2.0"
+const AppVersion = "v1.3.0"
 
 func (s *Server) currentPreferences() contracts.AppPreferences {
 	if s.store == nil {

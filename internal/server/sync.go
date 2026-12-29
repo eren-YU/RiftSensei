@@ -15,6 +15,7 @@ import (
 
 	"riftsensei/internal/byok"
 	"riftsensei/internal/contracts"
+	"riftsensei/internal/desktop"
 	"riftsensei/internal/director"
 	"riftsensei/internal/riotclient"
 	"riftsensei/internal/sandbox"
@@ -95,6 +96,25 @@ func (s *Server) OnNewLiveMatchFinished(detail contracts.MatchDetail) {
 	}(added, prefs)
 }
 
+// SetDetectedInstallDir records the auto-detected League install directory when the user
+// has not configured a manual override, updates game.cfg detection, and rescans local .rofl files.
+func (s *Server) SetDetectedInstallDir(dir string) {
+	cleanDir := strings.TrimSpace(dir)
+	if cleanDir == "" || s.forceSandbox {
+		return
+	}
+	prefs := s.currentPreferences()
+	s.mu.Lock()
+	s.detectedInstallDir = cleanDir
+	if strings.TrimSpace(prefs.GameCfgPath) == "" && strings.TrimSpace(prefs.LeagueInstallDir) == "" {
+		if resolvedCfg := director.DetectGameCfgWithCustom("", cleanDir); resolvedCfg != "" {
+			s.cfgPath = resolvedCfg
+		}
+	}
+	s.mu.Unlock()
+	_ = s.ScanLocalReplays()
+}
+
 // ScanLocalReplays scans configured/default .rofl directories and registers discovered replays
 // without overwriting already-hydrated full timeline matches. Returns count of newly registered .rofl entries.
 func (s *Server) ScanLocalReplays() int {
@@ -102,7 +122,11 @@ func (s *Server) ScanLocalReplays() int {
 		return 0
 	}
 	prefs := s.currentPreferences()
-	dirs := riotclient.DefaultReplayDirs(prefs.ReplayFolderDir, prefs.LeagueInstallDir)
+	s.mu.RLock()
+	detectedDir := s.detectedInstallDir
+	s.mu.RUnlock()
+	installDir := firstNonEmptyStr(prefs.LeagueInstallDir, detectedDir)
+	dirs := riotclient.DefaultReplayDirs(prefs.ReplayFolderDir, installDir)
 	if len(dirs) == 0 {
 		return 0
 	}
@@ -366,7 +390,9 @@ func (s *Server) ensureNonSandboxActiveMatch() {
 	s.mu.Unlock()
 }
 
-func (s *Server) handleSyncMatches(w http.ResponseWriter, r *http.Request) {
+// SyncNow triggers an immediate match history sync from the live client and local .rofl scan.
+// Reused by both POST /api/matches/sync and the Windows system tray menu action.
+func (s *Server) SyncNow(ctx context.Context) contracts.SyncMatchesResponse {
 	prefs := s.currentPreferences()
 	limit := prefs.HistorySyncLimit
 	if limit <= 0 {
@@ -381,7 +407,7 @@ func (s *Server) handleSyncMatches(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 
 		if s.watcher != nil {
-			if summaries, err := s.watcher.SyncRecentSummaries(r.Context(), limit); err == nil && len(summaries) > 0 {
+			if summaries, err := s.watcher.SyncRecentSummaries(ctx, limit); err == nil && len(summaries) > 0 {
 				for i := range summaries {
 					if summaries[i].Source == "" {
 						summaries[i].Source = "live"
@@ -393,7 +419,7 @@ func (s *Server) handleSyncMatches(w http.ResponseWriter, r *http.Request) {
 		} else {
 			connected, lcuClient, _, _ := s.currentLCU()
 			if connected && lcuClient != nil {
-				if summaries, _, err := lcuClient.ListMatches(r.Context(), 0, limit); err == nil && len(summaries) > 0 {
+				if summaries, _, err := lcuClient.ListMatches(ctx, 0, limit); err == nil && len(summaries) > 0 {
 					for i := range summaries {
 						if summaries[i].Source == "" {
 							summaries[i].Source = "live"
@@ -411,7 +437,7 @@ func (s *Server) handleSyncMatches(w http.ResponseWriter, r *http.Request) {
 	s.WakeHydrator()
 
 	list := s.ListMatchSummaries()
-	st := s.buildStatus(r.Context())
+	st := s.buildStatus(ctx)
 	s.BroadcastEvent(contracts.LiveServerEvent{
 		Type:    "matches_synced",
 		Status:  &st,
@@ -432,14 +458,18 @@ func (s *Server) handleSyncMatches(w http.ResponseWriter, r *http.Request) {
 		msg = "未检测到运行中的英雄联盟客户端"
 	}
 
-	writeJSON(w, http.StatusOK, contracts.SyncMatchesResponse{
+	return contracts.SyncMatchesResponse{
 		Ok:               true,
 		SyncedCount:      syncedCount,
 		RoflScannedCount: roflCount,
 		TotalMatches:     len(list),
 		MessageCn:        msg,
 		Matches:          list,
-	})
+	}
+}
+
+func (s *Server) handleSyncMatches(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.SyncNow(r.Context()))
 }
 
 func (s *Server) handleImportRofl(w http.ResponseWriter, r *http.Request) {
@@ -546,6 +576,7 @@ func (s *Server) tryLaunchLocalRoflFile(roflPath string) error {
 	gameDir := filepath.Dir(exePath)
 	cmd := exec.Command(exePath, cleanRofl, "-UseRads")
 	cmd.Dir = gameDir
+	desktop.ConfigureHiddenCommand(cmd)
 	return cmd.Start()
 }
 

@@ -61,10 +61,24 @@ type ParticipantInfo struct {
 	ChampionCn    string      `json:"championCn"`
 	ChampionId    int         `json:"championId"`
 	IsFocal       bool        `json:"isFocal"`
-	FinalKills    int         `json:"finalKills"`
-	FinalDeaths   int         `json:"finalDeaths"`
-	FinalAssists  int         `json:"finalAssists"`
-	ItemEvents    []ItemEvent `json:"itemEvents"`
+	FinalKills       int         `json:"finalKills"`
+	FinalDeaths      int         `json:"finalDeaths"`
+	FinalAssists     int         `json:"finalAssists"`
+	ItemEvents       []ItemEvent `json:"itemEvents"`
+	Spell1Id         int         `json:"spell1Id,omitempty"`
+	Spell2Id         int         `json:"spell2Id,omitempty"`
+	Spell1NameCn     string      `json:"spell1NameCn,omitempty"`
+	Spell2NameCn     string      `json:"spell2NameCn,omitempty"`
+	KeystoneId       int         `json:"keystoneId,omitempty"`
+	KeystoneNameCn   string      `json:"keystoneNameCn,omitempty"`
+	TrinketItemId    int         `json:"trinketItemId,omitempty"`
+	TrinketNameCn    string      `json:"trinketNameCn,omitempty"`
+	DamageDealt      int         `json:"damageDealt,omitempty"`
+	DamageSharePct   float64     `json:"damageSharePct,omitempty"`
+	DamagePerGoldPct float64     `json:"damagePerGoldPct,omitempty"`
+	DamageTaken      int         `json:"damageTaken,omitempty"`
+	VisionScore      int         `json:"visionScore,omitempty"`
+	FinalGold        int         `json:"finalGold,omitempty"`
 }
 
 type ParticipantSample struct {
@@ -105,6 +119,9 @@ type MatchEvent struct {
 	X            float64 `json:"x"`
 	Y            float64 `json:"y"`
 	LabelCn      string  `json:"labelCn"`
+	WardType     string  `json:"wardType,omitempty"` // "YELLOW_TRINKET" | "CONTROL_WARD" | "SIGHT_WARD" | "BLUE_TRINKET"
+	ExpiresAtSec int     `json:"expiresAtSec,omitempty"`
+	VisionRadius float64 `json:"visionRadius,omitempty"`
 }
 
 type TacticalVector struct {
@@ -116,18 +133,34 @@ type TacticalVector struct {
 	LabelCn string  `json:"labelCn"`
 }
 
+type CounterfactualPoint struct {
+	TimestampSec int     `json:"timestampSec"`
+	WpPct        float64 `json:"wpPct"`
+}
+
+type CounterfactualBranch struct {
+	TitleCn        string                `json:"titleCn"`
+	SummaryCn      string                `json:"summaryCn"`
+	ActualWpAfter  float64               `json:"actualWpAfter"`
+	OptimalWpAfter float64               `json:"optimalWpAfter"`
+	RecoveredWp    float64               `json:"recoveredWp"`
+	GoldSwing60s   int                   `json:"goldSwing60s"`
+	Samples        []CounterfactualPoint `json:"samples"`
+}
+
 type PivotPoint struct {
-	Rank               int              `json:"rank"`
-	TimestampSec       int              `json:"timestampSec"`
-	DeltaWp            float64          `json:"deltaWp"`
-	HeadlineCn         string           `json:"headlineCn"`
-	DetailCn           string           `json:"detailCn"`
-	FocusParticipantId int              `json:"focusParticipantId"`
-	CameraX            float64          `json:"cameraX"`
-	CameraY            float64          `json:"cameraY"`
-	PreRollSec         int              `json:"preRollSec"`
-	RecommendedSpeed   float64          `json:"recommendedSpeed"`
-	Vectors            []TacticalVector `json:"vectors"`
+	Rank               int                   `json:"rank"`
+	TimestampSec       int                   `json:"timestampSec"`
+	DeltaWp            float64               `json:"deltaWp"`
+	HeadlineCn         string                `json:"headlineCn"`
+	DetailCn           string                `json:"detailCn"`
+	FocusParticipantId int                   `json:"focusParticipantId"`
+	CameraX            float64               `json:"cameraX"`
+	CameraY            float64               `json:"cameraY"`
+	PreRollSec         int                   `json:"preRollSec"`
+	RecommendedSpeed   float64               `json:"recommendedSpeed"`
+	Vectors            []TacticalVector      `json:"vectors"`
+	Counterfactual     *CounterfactualBranch `json:"counterfactual,omitempty"`
 }
 
 type RuleAuditMark struct {
@@ -399,14 +432,45 @@ type EvolutionRuleStat struct {
 	RecentViolations []EvolutionViolationRef `json:"recentViolations"`
 }
 
+type DeliberatePracticeBrief struct {
+	HeadlineCn string `json:"headlineCn"`
+	ActionCn   string `json:"actionCn"`
+	EvidenceCn string `json:"evidenceCn"`
+	FocusScope string `json:"focusScope"`
+	Severity   string `json:"severity"` // "high" | "medium" | "calm"
+}
+
+type SummonerRankedEntry struct {
+	QueueType    string `json:"queueType"`
+	QueueLabelCn string `json:"queueLabelCn"`
+	Tier         string `json:"tier"`
+	TierCn       string `json:"tierCn"`
+	Division     string `json:"division,omitempty"`
+	LeaguePoints int    `json:"leaguePoints"`
+	Wins         int    `json:"wins"`
+	Losses       int    `json:"losses"`
+	WinRatePct   int    `json:"winRatePct"`
+}
+
+type SummonerScoutResponse struct {
+	Puuid         string                `json:"puuid"`
+	SummonerName  string                `json:"summonerName"`
+	SummonerLevel int                   `json:"summonerLevel"`
+	ProfileIconId int                   `json:"profileIconId"`
+	SgpServerId   string                `json:"sgpServerId"`
+	Ranked        []SummonerRankedEntry `json:"ranked"`
+	Matches       []MatchSummary        `json:"matches"`
+}
+
 type EvolutionSummary struct {
-	SourceMode            string                `json:"sourceMode"` // "live" | "sandbox"
-	TotalMatches          int                   `json:"totalMatches"`
-	HydratedMatches       int                   `json:"hydratedMatches"`
-	PendingHydrationCount int                   `json:"pendingHydrationCount"`
-	UnauditedMatchIds     []string              `json:"unauditedMatchIds"`
-	UnspentGoldThreshold  int                   `json:"unspentGoldThreshold"`
-	Deaths                []EvolutionDeathPoint `json:"deaths"`
-	Trends                []EvolutionMatchTrend `json:"trends"`
-	RuleStats             []EvolutionRuleStat   `json:"ruleStats"`
+	SourceMode            string                   `json:"sourceMode"` // "live" | "sandbox"
+	TotalMatches          int                      `json:"totalMatches"`
+	HydratedMatches       int                      `json:"hydratedMatches"`
+	PendingHydrationCount int                      `json:"pendingHydrationCount"`
+	UnauditedMatchIds     []string                 `json:"unauditedMatchIds"`
+	UnspentGoldThreshold  int                      `json:"unspentGoldThreshold"`
+	Deaths                []EvolutionDeathPoint    `json:"deaths"`
+	Trends                []EvolutionMatchTrend    `json:"trends"`
+	RuleStats             []EvolutionRuleStat      `json:"ruleStats"`
+	PracticeBrief         *DeliberatePracticeBrief `json:"practiceBrief,omitempty"`
 }

@@ -39,6 +39,7 @@ const LEFT_GROUPS: ShortcutGroupDef[] = [
     rows: [
       { keys: ['Tab'], label: '按住查看 5v5 历史装备与未花金币', actionId: 'toggle_tab' },
       { keys: ['G'], label: '切换单局沙盘 / 跨对局进化画像', actionId: 'toggle_evolution' },
+      { keys: ['V'], label: '切换全亮上帝视角 / 纯盲第一视角战争迷雾', actionId: 'toggle_fog' },
       { keys: ['M'], label: '切换石墨地形 / 极简线稿底图', actionId: 'toggle_terrain' },
       { keys: ['['], label: '展开 / 收起左侧对局栏', actionId: 'toggle_rail' },
     ],
@@ -52,6 +53,7 @@ const RIGHT_GROUPS: ShortcutGroupDef[] = [
       { keys: ['Enter'], label: '触发官方 3D 回放导播（慢放定位）', actionId: 'seek_director' },
       { keys: ['F'], label: '舞台 AI 单帧解帧并绘制矢量', actionId: 'inspect_frame' },
       { keys: ['R'], label: '执行当前对局纯语义信条审片', actionId: 'run_audit' },
+      { keys: ['S'], label: '打开同大区召唤师侦察浮层', actionId: 'open_scout' },
       { keys: ['⌘K'], label: '打开战术指令台与私人信条', actionId: 'open_cmd' },
       { keys: ['⌘,'], label: '打开 5 分栏设置中心', actionId: 'open_settings' },
       { keys: ['?'], label: '打开 / 关闭本快捷键速查面板' },
@@ -310,8 +312,9 @@ export function OnboardingHintPill({ onOpenHelp }: OnboardingHintPillProps) {
       }}
     >
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-        <span className="mono" style={{ color: 'var(--text-primary)' }}>1/2/3</span> 看拐点 · 按住{' '}
-        <span className="mono" style={{ color: 'var(--text-primary)' }}>Tab</span> 实时装备 ·{' '}
+        <span className="mono" style={{ color: 'var(--text-primary)' }}>1/2/3</span> 拐点推演 ·{' '}
+        <span className="mono" style={{ color: 'var(--text-primary)' }}>V</span> 纯盲迷雾 ·{' '}
+        <span className="mono" style={{ color: 'var(--text-primary)' }}>Tab</span> 伤转装备 ·{' '}
         <span className="mono" style={{ color: 'var(--text-primary)' }}>G</span> 进化画像 ·
       </span>
       <button
@@ -340,7 +343,7 @@ export function OnboardingHintPill({ onOpenHelp }: OnboardingHintPillProps) {
         }}
       >
         <span className="mono">?</span>
-        <span>全部键位</span>
+        <span>键位</span>
       </button>
       <button
         type="button"

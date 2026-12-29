@@ -183,6 +183,21 @@ func TestStartTray_NonWindowsNoop(t *testing.T) {
 	// Stop must be safe and idempotent.
 	stop()
 	stop()
+
+	stopWithSync := StartTray("http://127.0.0.1:18765", func() {}, func() {}, func() {})
+	if stopWithSync == nil {
+		t.Fatal("StartTray with onSync returned nil stop function")
+	}
+	stopWithSync()
+	stopWithSync()
+}
+
+func TestConfigureHiddenCommand_SafeCall(t *testing.T) {
+	// Must safely accept nil without panicking.
+	ConfigureHiddenCommand(nil)
+
+	cmd := exec.Command("echo", "ok")
+	ConfigureHiddenCommand(cmd)
 }
 
 func TestWindowsIconAndCOFFSysoArtifacts(t *testing.T) {

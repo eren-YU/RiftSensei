@@ -63,6 +63,20 @@ export interface ParticipantInfo {
   finalDeaths: number;
   finalAssists: number;
   itemEvents: ItemEvent[];
+  spell1Id?: number;
+  spell2Id?: number;
+  spell1NameCn?: string;
+  spell2NameCn?: string;
+  keystoneId?: number;
+  keystoneNameCn?: string;
+  trinketItemId?: number;
+  trinketNameCn?: string;
+  damageDealt?: number;
+  damageSharePct?: number;
+  damagePerGoldPct?: number;
+  damageTaken?: number;
+  visionScore?: number;
+  finalGold?: number;
 }
 
 export interface ParticipantSample {
@@ -103,6 +117,9 @@ export interface MatchEvent {
   x: number;
   y: number;
   labelCn: string;
+  wardType?: 'YELLOW_TRINKET' | 'CONTROL_WARD' | 'SIGHT_WARD' | 'BLUE_TRINKET' | string;
+  expiresAtSec?: number;
+  visionRadius?: number;
 }
 
 export interface TacticalVector {
@@ -112,6 +129,21 @@ export interface TacticalVector {
   toY: number;
   kind: 'actual' | 'optimal';
   labelCn: string;
+}
+
+export interface CounterfactualPoint {
+  timestampSec: number;
+  wpPct: number;
+}
+
+export interface CounterfactualBranch {
+  titleCn: string;
+  summaryCn: string;
+  actualWpAfter: number;
+  optimalWpAfter: number;
+  recoveredWp: number;
+  goldSwing60s: number;
+  samples: CounterfactualPoint[];
 }
 
 export interface PivotPoint {
@@ -126,6 +158,7 @@ export interface PivotPoint {
   preRollSec: number;
   recommendedSpeed: number;
   vectors: TacticalVector[];
+  counterfactual?: CounterfactualBranch;
 }
 
 export interface RuleAuditMark {
@@ -398,6 +431,36 @@ export interface EvolutionRuleStat {
   recentViolations: EvolutionViolationRef[];
 }
 
+export interface DeliberatePracticeBrief {
+  headlineCn: string;
+  actionCn: string;
+  evidenceCn: string;
+  focusScope: string;
+  severity: 'high' | 'medium' | 'calm' | string;
+}
+
+export interface SummonerRankedEntry {
+  queueType: string;
+  queueLabelCn: string;
+  tier: string;
+  tierCn: string;
+  division?: string;
+  leaguePoints: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+}
+
+export interface SummonerScoutResponse {
+  puuid: string;
+  summonerName: string;
+  summonerLevel: number;
+  profileIconId: number;
+  sgpServerId: string;
+  ranked: SummonerRankedEntry[];
+  matches: MatchSummary[];
+}
+
 export interface EvolutionSummary {
   sourceMode: 'live' | 'sandbox' | string;
   totalMatches: number;
@@ -408,4 +471,5 @@ export interface EvolutionSummary {
   deaths: EvolutionDeathPoint[];
   trends: EvolutionMatchTrend[];
   ruleStats: EvolutionRuleStat[];
+  practiceBrief?: DeliberatePracticeBrief;
 }

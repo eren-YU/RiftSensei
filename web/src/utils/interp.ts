@@ -1,8 +1,11 @@
 import type {
+  CounterfactualBranch,
+  CounterfactualPoint,
   ItemEvent,
   MatchDetail,
   MatchEvent,
   ParticipantSample,
+  PivotPoint,
   TimelineSample,
 } from '../types/contracts';
 
@@ -462,4 +465,306 @@ export function sampleTrail(
   }
 
   return points;
+}
+
+function clampNum(v: number, min: number, max: number): number {
+  if (v < min) return min;
+  if (v > max) return max;
+  return v;
+}
+
+function round1(v: number): number {
+  return Math.round(v * 10) / 10;
+}
+
+/**
+ * Returns pivot.counterfactual when already populated with samples, or synthesizes
+ * a deterministic dual-branch WP curve over [max(0, ts-10) .. min(dur, ts+90)]
+ * matching the Go counterfactual engine semantics.
+ */
+export function ensurePivotCounterfactual(
+  detail: MatchDetail,
+  pivot: PivotPoint,
+): CounterfactualBranch {
+  if (pivot.counterfactual && Array.isArray(pivot.counterfactual.samples) && pivot.counterfactual.samples.length > 0) {
+    return pivot.counterfactual;
+  }
+
+  const dur = Math.max(1, detail.summary.durationSec || 1);
+  const ts = clampNum(pivot.timestampSec, 0, dur);
+  const startSec = Math.max(0, Math.floor((ts - 10) / 10) * 10);
+  const endSec = Math.min(dur, Math.ceil((ts + 90) / 10) * 10);
+  const evalAfterSec = Math.min(dur, ts + 60);
+
+  const actualWpStart = clampNum(interpolateSample(detail, startSec).wpPct, 3, 97);
+  const actualWpAtTs = clampNum(interpolateSample(detail, ts).wpPct, 3, 97);
+  const actualWpAfter = round1(clampNum(interpolateSample(detail, evalAfterSec).wpPct, 3, 97));
+
+  const isNegative = pivot.deltaWp < 0;
+  const absDelta = Math.max(4, Math.abs(pivot.deltaWp));
+  const actualDrop = actualWpAtTs - actualWpAfter;
+
+  const recoveryRatio = clampNum(0.58 + Math.min(0.14, absDelta * 0.004), 0.55, 0.75);
+  const passiveRatio = clampNum(0.48 + Math.min(0.14, absDelta * 0.004), 0.45, 0.65);
+
+  const branchMagnitude = isNegative
+    ? Math.max(absDelta * recoveryRatio, Math.max(0, actualDrop) * recoveryRatio, 2.8)
+    : Math.max(absDelta * passiveRatio, Math.max(0, -actualDrop) * passiveRatio, 2.4);
+
+  const signedBranchShift = isNegative ? branchMagnitude : -branchMagnitude;
+
+  const timestamps: number[] = [];
+  for (let t = startSec; t <= endSec; t += 10) {
+    timestamps.push(t);
+  }
+  if (timestamps.length === 0 || timestamps[timestamps.length - 1] < endSec) {
+    timestamps.push(endSec);
+  }
+
+  const samples: CounterfactualPoint[] = timestamps.map((t) => {
+    const actualWp = clampNum(interpolateSample(detail, t).wpPct, 3, 97);
+    if (t <= startSec) {
+      return { timestampSec: t, wpPct: round1(actualWpStart) };
+    }
+    if (t <= ts) {
+      return { timestampSec: t, wpPct: round1(actualWp) };
+    }
+    const progress = clampNum((t - ts) / 60, 0, 1);
+    const eased = 1 - Math.pow(1 - progress, 2);
+    const decay = t > ts + 60 ? 1 - 0.14 * clampNum((t - (ts + 60)) / 30, 0, 1) : 1;
+    const altWp = clampNum(actualWp + signedBranchShift * eased * decay, 3, 97);
+    return {
+      timestampSec: t,
+      wpPct: round1(altWp),
+    };
+  });
+
+  const optimalWpAfter = round1(clampNum(actualWpAfter + signedBranchShift, 3, 97));
+  const recoveredWp = round1(optimalWpAfter - actualWpAfter);
+
+  if (isNegative) {
+    const goldSwing60s = Math.round(clampNum(950 + absDelta * 55, 950, 2400) / 50) * 50;
+    return {
+      titleCn: '最优止损：放资源保发育',
+      summaryCn: `避开劣势接团并止损回城，60秒可追回约 +${recoveredWp.toFixed(1)}% 胜率与 +${goldSwing60s}g`,
+      actualWpAfter,
+      optimalWpAfter,
+      recoveredWp,
+      goldSwing60s,
+      samples,
+    };
+  }
+
+  const goldSwing60s = Math.round(clampNum(600 + absDelta * 50, 600, 1900) / 50) * 50;
+  return {
+    titleCn: '基线对照：错过抓机会窗口',
+    summaryCn: `若保守退让未抓此窗口，60秒将少拿约 ${Math.abs(recoveredWp).toFixed(1)}% 胜率与 ${goldSwing60s}g`,
+    actualWpAfter,
+    optimalWpAfter,
+    recoveredWp,
+    goldSwing60s,
+    samples,
+  };
+}
+
+export interface VisionCircle {
+  x: number;
+  y: number;
+  radius: number;
+  kind: 'champion' | 'turret' | 'nexus' | 'ward';
+  wardType?: string;
+  side: 'blue' | 'red';
+}
+
+export interface LastSeenMarker {
+  participantId: number;
+  championKey: string;
+  championCn: string;
+  x: number;
+  y: number;
+  ageSec: number;
+}
+
+export interface PureBlindVisionState {
+  focalSide: 'blue' | 'red';
+  circles: VisionCircle[];
+  visibleEnemyIds: Set<number>;
+  lastSeen: LastSeenMarker[];
+  activeWards: MatchEvent[];
+}
+
+function isInsideAnyCircle(x: number, y: number, circles: VisionCircle[]): boolean {
+  for (let i = 0; i < circles.length; i += 1) {
+    const c = circles[i];
+    const dx = x - c.x;
+    const dy = y - c.y;
+    if (dx * dx + dy * dy <= c.radius * c.radius) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function lookupParticipantPosAt(
+  samples: TimelineSample[],
+  participantId: number,
+  tSec: number,
+): { x: number; y: number; alive: boolean } | null {
+  if (samples.length === 0) return null;
+  const clampedT = clampNum(
+    tSec,
+    samples[0].timestampSec,
+    samples[samples.length - 1].timestampSec,
+  );
+  const [s0, s1, alpha] = findBracketingSamples(samples, clampedT);
+  const p0 = s0.participants.find((p) => p.participantId === participantId);
+  if (!p0) return null;
+  const p1 = s1.participants.find((p) => p.participantId === participantId) ?? p0;
+  if (!p0.alive && !p1.alive) {
+    return { x: p0.x, y: p0.y, alive: false };
+  }
+  if (p0.alive !== p1.alive) {
+    return p0.alive ? { x: p0.x, y: p0.y, alive: alpha < 0.5 } : { x: p1.x, y: p1.y, alive: alpha >= 0.85 };
+  }
+  const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+  if (dist > 5200) {
+    return alpha >= 0.85 ? { x: p1.x, y: p1.y, alive: true } : { x: p0.x, y: p0.y, alive: true };
+  }
+  return { x: lerp(p0.x, p1.x, alpha), y: lerp(p0.y, p1.y, alpha), alive: true };
+}
+
+/**
+ * Computes pure-blind first-person Fog of War state for the focal team at currentSec:
+ * allied vision circles (alive champions, standing turrets, nexus/fountain, active wards),
+ * visible enemy IDs, and last-seen markers scanned backward up to 45 seconds.
+ */
+export function computePureBlindVision(
+  detail: MatchDetail,
+  currentSec: number,
+  standingTurrets: Array<{ side: 'blue' | 'red'; x: number; y: number }>,
+): PureBlindVisionState {
+  const focalParticipant =
+    detail.participants.find((p) => p.isFocal) ??
+    detail.participants.find((p) => p.participantId === detail.summary.focalParticipantId) ??
+    detail.participants[0];
+
+  const focalSide: 'blue' | 'red' =
+    detail.summary.side === 'red' || detail.summary.side === 'blue'
+      ? detail.summary.side
+      : focalParticipant?.side === 'red'
+        ? 'red'
+        : 'blue';
+
+  const sideByParticipantId = new Map<number, 'blue' | 'red'>();
+  for (const p of detail.participants) {
+    sideByParticipantId.set(p.participantId, p.side === 'red' ? 'red' : 'blue');
+  }
+
+  const circles: VisionCircle[] = [];
+  const state = interpolateSample(detail, currentSec);
+
+  // Allied nexus & fountain anchor
+  const nexusCenter = focalSide === 'red' ? { x: 13450, y: 13450 } : { x: 1550, y: 1550 };
+  circles.push({
+    x: nexusCenter.x,
+    y: nexusCenter.y,
+    radius: 2100,
+    kind: 'nexus',
+    side: focalSide,
+  });
+
+  // Standing allied turrets
+  for (let i = 0; i < standingTurrets.length; i += 1) {
+    const t = standingTurrets[i];
+    if (t.side !== focalSide) continue;
+    circles.push({
+      x: t.x,
+      y: t.y,
+      radius: 1100,
+      kind: 'turret',
+      side: focalSide,
+    });
+  }
+
+  // Alive allied champions
+  for (let i = 0; i < state.participants.length; i += 1) {
+    const ps = state.participants[i];
+    if (!ps.alive) continue;
+    if (sideByParticipantId.get(ps.participantId) !== focalSide) continue;
+    circles.push({
+      x: ps.x,
+      y: ps.y,
+      radius: 1350,
+      kind: 'champion',
+      side: focalSide,
+    });
+  }
+
+  // Active allied wards
+  const activeWards: MatchEvent[] = [];
+  for (const ev of detail.events ?? []) {
+    if (!ev.type.toUpperCase().includes('WARD')) continue;
+    const evSide: 'blue' | 'red' =
+      ev.side === 'red' || ev.side === 'blue'
+        ? ev.side
+        : sideByParticipantId.get(ev.actorId) ?? 'blue';
+    if (evSide !== focalSide) continue;
+    if (ev.timestampSec > currentSec) continue;
+    const isAlive = ev.expiresAtSec
+      ? currentSec < ev.expiresAtSec
+      : currentSec - ev.timestampSec <= 90;
+    if (!isAlive) continue;
+    if (ev.x === 0 && ev.y === 0) continue;
+
+    activeWards.push(ev);
+    circles.push({
+      x: ev.x,
+      y: ev.y,
+      radius: ev.visionRadius && ev.visionRadius > 0 ? ev.visionRadius : 900,
+      kind: 'ward',
+      wardType: ev.wardType,
+      side: focalSide,
+    });
+  }
+
+  // Determine enemy visibility & last-seen markers
+  const visibleEnemyIds = new Set<number>();
+  const lastSeen: LastSeenMarker[] = [];
+  const samples = detail.samples ?? [];
+  const minScanSec = Math.max(0, currentSec - 45);
+  const scanStep = 1.5;
+
+  for (const info of detail.participants) {
+    if (info.side === focalSide) continue;
+    const ps = state.participants.find((p) => p.participantId === info.participantId);
+    if (ps && ps.alive && isInsideAnyCircle(ps.x, ps.y, circles)) {
+      visibleEnemyIds.add(info.participantId);
+      continue;
+    }
+
+    // Hidden enemy -> scan backward up to 45s in 1.5s steps for most recent position inside allied vision.
+    for (let t = currentSec - scanStep; t >= minScanSec; t -= scanStep) {
+      const past = lookupParticipantPosAt(samples, info.participantId, t);
+      if (!past || !past.alive) continue;
+      if (isInsideAnyCircle(past.x, past.y, circles)) {
+        lastSeen.push({
+          participantId: info.participantId,
+          championKey: info.championKey,
+          championCn: info.championCn,
+          x: past.x,
+          y: past.y,
+          ageSec: Math.max(1, Math.round(currentSec - t)),
+        });
+        break;
+      }
+    }
+  }
+
+  return {
+    focalSide,
+    circles,
+    visibleEnemyIds,
+    lastSeen,
+    activeWards,
+  };
 }

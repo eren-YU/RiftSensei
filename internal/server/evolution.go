@@ -1,10 +1,12 @@
 package server
 
 import (
+	"fmt"
 	"math"
 	"net/http"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"riftsensei/internal/contracts"
 	"riftsensei/internal/sandbox"
@@ -276,7 +278,7 @@ func (s *Server) BuildEvolutionSummary() contracts.EvolutionSummary {
 		return ruleStats[i].EvaluatedCount > ruleStats[j].EvaluatedCount
 	})
 
-	return contracts.EvolutionSummary{
+	summary := contracts.EvolutionSummary{
 		SourceMode:            sourceMode,
 		TotalMatches:          len(targetSummaries),
 		HydratedMatches:       hydratedCount,
@@ -287,6 +289,116 @@ func (s *Server) BuildEvolutionSummary() contracts.EvolutionSummary {
 		Trends:                trends,
 		RuleStats:             ruleStats,
 	}
+	summary.PracticeBrief = BuildDeliberatePracticeBrief(summary)
+	return summary
+}
+
+// BuildDeliberatePracticeBrief synthesizes a pure zero-token deterministic coaching focus
+// from aggregated death hotspots, unspent-gold leaks, rule violation rates, and death timing.
+func BuildDeliberatePracticeBrief(summary contracts.EvolutionSummary) *contracts.DeliberatePracticeBrief {
+	threshold := summary.UnspentGoldThreshold
+	if threshold <= 0 {
+		threshold = 1200
+	}
+
+	totalDeaths := len(summary.Deaths)
+	highGoldDeaths := 0
+	earlyDeaths := 0
+	for _, d := range summary.Deaths {
+		if d.UnspentGold >= threshold {
+			highGoldDeaths++
+		}
+		if d.TimestampSec < 840 {
+			earlyDeaths++
+		}
+	}
+
+	// 1. Peak high-unspent-gold death ratio (>= 30%).
+	if totalDeaths > 0 && float64(highGoldDeaths)/float64(totalDeaths) >= 0.30 {
+		pct := int(math.Round(float64(highGoldDeaths) * 100.0 / float64(totalDeaths)))
+		return &contracts.DeliberatePracticeBrief{
+			HeadlineCn: "巢虫/团战前带金暴毙频发",
+			ActionCn:   fmt.Sprintf("未花金币 ≥ %dg 时，先回城消费再进河道接团", threshold),
+			EvidenceCn: fmt.Sprintf("近 %d 次阵亡中 %d 次携带 ≥%dg（%d%%）", totalDeaths, highGoldDeaths, threshold, pct),
+			FocusScope: "全局",
+			Severity:   "high",
+		}
+	}
+
+	// 2. Top violated tactical rule (failCount >= 1).
+	var topRule *contracts.EvolutionRuleStat
+	for i := range summary.RuleStats {
+		rs := &summary.RuleStats[i]
+		if rs.FailCount < 1 {
+			continue
+		}
+		if topRule == nil ||
+			rs.FailCount > topRule.FailCount ||
+			(rs.FailCount == topRule.FailCount && rs.ViolationRatePct > topRule.ViolationRatePct) {
+			topRule = rs
+		}
+	}
+	if topRule != nil {
+		sev := "medium"
+		if topRule.ViolationRatePct >= 50 {
+			sev = "high"
+		}
+		scope := firstNonEmptyStr(topRule.Scope, "全局")
+		return &contracts.DeliberatePracticeBrief{
+			HeadlineCn: "高频违纪：" + clampBriefRunes(topRule.Title, 14),
+			ActionCn:   fmt.Sprintf("下局进入「%s」阶段前，严格执行：%s", scope, clampBriefRunes(topRule.Title, 24)),
+			EvidenceCn: fmt.Sprintf("近 %d 次审片违纪 %d 次", topRule.EvaluatedCount, topRule.FailCount),
+			FocusScope: scope,
+			Severity:   sev,
+		}
+	}
+
+	// 3. Peak death phase concentration (0-14m vs 14m+).
+	if totalDeaths >= 2 {
+		lateDeaths := totalDeaths - earlyDeaths
+		earlyPct := int(math.Round(float64(earlyDeaths) * 100.0 / float64(totalDeaths)))
+		latePct := int(math.Round(float64(lateDeaths) * 100.0 / float64(totalDeaths)))
+		if earlyPct >= 55 {
+			return &contracts.DeliberatePracticeBrief{
+				HeadlineCn: "前中期对线/河道阵亡偏高",
+				ActionCn:   "0-14m 先控线权再看河道，缺视野或无关键技能时避战",
+				EvidenceCn: fmt.Sprintf("近 %d 次阵亡中 %d 次发生在 14 分钟前（%d%%）", totalDeaths, earlyDeaths, earlyPct),
+				FocusScope: "对线期",
+				Severity:   "medium",
+			}
+		}
+		if latePct >= 55 {
+			return &contracts.DeliberatePracticeBrief{
+				HeadlineCn: "中后期带线与接团站位失误",
+				ActionCn:   "14m+ 远离单带暗区，关键资源前 45 秒先落位做视野",
+				EvidenceCn: fmt.Sprintf("近 %d 次阵亡中 %d 次发生在 14 分钟后（%d%%）", totalDeaths, lateDeaths, latePct),
+				FocusScope: "中后期",
+				Severity:   "medium",
+			}
+		}
+	}
+
+	// 4. Calm mastery reinforcement.
+	evidence := fmt.Sprintf("已复盘 %d 场对局，暂未触发高危漏金或高频违纪", summary.TotalMatches)
+	if summary.TotalMatches == 0 {
+		evidence = "同步或导入更多对局后将自动生成针对性练习建议"
+	}
+	return &contracts.DeliberatePracticeBrief{
+		HeadlineCn: "节奏与纪律保持稳定",
+		ActionCn:   "保持回城消费节奏，继续围绕大龙与龙魂前视野做预布局",
+		EvidenceCn: evidence,
+		FocusScope: "全局",
+		Severity:   "calm",
+	}
+}
+
+func clampBriefRunes(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:max])
 }
 
 func lookupUnspentBeforeDeath(samples []contracts.TimelineSample, pid int, deathSec int) int {

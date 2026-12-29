@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 )
@@ -16,6 +17,7 @@ const (
 	wmApp           = 0x8000
 	wmTrayIcon      = wmApp + 1
 	wmTrayQuit      = wmApp + 2
+	wmLButtonUp     = 0x0202
 	wmLButtonDblClk = 0x0203
 	wmRButtonUp     = 0x0205
 	wmContextMenu   = 0x007B
@@ -35,8 +37,9 @@ const (
 	tpmNonotify    = 0x0080
 	tpmReturnCmd   = 0x0100
 
-	cmdOpenStudio = 1001
-	cmdQuitEngine = 1002
+	cmdOpenStudio  = 1001
+	cmdQuitEngine  = 1002
+	cmdSyncMatches = 1003
 
 	idiApplication = 32512
 	imageIcon      = 1
@@ -48,6 +51,7 @@ const (
 	trayIconID       = 1
 	trayClassName    = "RiftSenseiTrayWindowClass"
 	trayMenuOpenText = "打开 RiftSensei 工作台"
+	trayMenuSyncText = "立即同步最新战绩"
 	trayMenuQuitText = "退出后台引擎"
 )
 
@@ -141,7 +145,9 @@ type trayState struct {
 	nid              notifyIconDataW
 	ownedIcon        bool
 	onOpen           func()
+	onSync           func()
 	onQuit           func()
+	lastOpenAt       time.Time
 	wmTaskbarCreated uint32
 	iconAdded        bool
 }
@@ -235,6 +241,11 @@ func showTrayContextMenu(st *trayState) {
 	}
 
 	procAppendMenuW.Call(menu, mfString, cmdOpenStudio, uintptr(unsafe.Pointer(openText)))
+	if st.onSync != nil {
+		if syncText, sErr := syscall.UTF16PtrFromString(trayMenuSyncText); sErr == nil {
+			procAppendMenuW.Call(menu, mfString, cmdSyncMatches, uintptr(unsafe.Pointer(syncText)))
+		}
+	}
 	procAppendMenuW.Call(menu, mfString, cmdQuitEngine, uintptr(unsafe.Pointer(quitText)))
 
 	var pt point
@@ -257,6 +268,10 @@ func showTrayContextMenu(st *trayState) {
 	case cmdOpenStudio:
 		if st.onOpen != nil {
 			go st.onOpen()
+		}
+	case cmdSyncMatches:
+		if st.onSync != nil {
+			go st.onSync()
 		}
 	case cmdQuitEngine:
 		if st.onQuit != nil {
@@ -292,9 +307,13 @@ func trayWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 		case wmTrayIcon:
 			event := uint32(lParam & 0xFFFF)
 			switch event {
-			case wmLButtonDblClk:
+			case wmLButtonUp, wmLButtonDblClk:
 				if st.onOpen != nil {
-					go st.onOpen()
+					now := time.Now()
+					if now.Sub(st.lastOpenAt) >= 400*time.Millisecond {
+						st.lastOpenAt = now
+						go st.onOpen()
+					}
 				}
 				return 0
 			case wmRButtonUp, wmContextMenu:
@@ -337,9 +356,13 @@ func ensureWindowClass(hInstance uintptr, className *uint16) bool {
 }
 
 // StartTray launches a zero-CGO native Win32 system tray icon with a minimal
-// 2-item context menu ("打开 RiftSensei 工作台" and "退出后台引擎").
+// context menu ("打开 RiftSensei 工作台", optional "立即同步最新战绩", and "退出后台引擎").
 // Call the returned stop function on shutdown to remove the tray icon cleanly.
-func StartTray(url string, onOpen, onQuit func()) (stop func()) {
+func StartTray(url string, onOpen, onQuit func(), onSync ...func()) (stop func()) {
+	var syncFn func()
+	if len(onSync) > 0 && onSync[0] != nil {
+		syncFn = onSync[0]
+	}
 	ready := make(chan uintptr, 1)
 	done := make(chan struct{})
 
@@ -390,6 +413,7 @@ func StartTray(url string, onOpen, onQuit func()) (stop func()) {
 			hwnd:             hwnd,
 			ownedIcon:        ownedIcon,
 			onOpen:           onOpen,
+			onSync:           syncFn,
 			onQuit:           onQuit,
 			wmTaskbarCreated: getTaskbarCreatedMsg(),
 		}

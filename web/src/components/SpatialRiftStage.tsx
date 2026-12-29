@@ -11,10 +11,13 @@ import {
   ChevronDown,
   ChevronRight,
   CornerDownLeft,
+  Eye,
+  EyeOff,
   Layers,
   Loader2,
   PanelLeftOpen,
   Sparkles,
+  Swords,
   X,
 } from 'lucide-react';
 import type {
@@ -28,7 +31,12 @@ import type {
   TacticalVector,
 } from '../types/contracts';
 import { isStaticDemo, resolveAssetUrl } from '../state/staticDemoAdapter';
-import { formatClock, interpolateSample, sampleTrail } from '../utils/interp';
+import {
+  computePureBlindVision,
+  formatClock,
+  interpolateSample,
+  sampleTrail,
+} from '../utils/interp';
 import {
   BARON_PIT,
   DRAGON_PIT,
@@ -66,6 +74,10 @@ export interface SpatialRiftStageProps {
   frameError?: string | null;
   onInspectFrame?: () => void;
   onClearFrameAnalysis?: () => void;
+  fogOfWar?: boolean;
+  onToggleFogOfWar?: () => void;
+  matchupPartnerId?: number | null;
+  onSelectMatchupPartner?: (id: number | null) => void;
 }
 
 interface WorldPoint {
@@ -850,9 +862,14 @@ export function SpatialRiftStage({
   frameError = null,
   onInspectFrame,
   onClearFrameAnalysis,
+  fogOfWar = false,
+  onToggleFogOfWar,
+  matchupPartnerId = null,
+  onSelectMatchupPartner,
 }: SpatialRiftStageProps): ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fogCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const staticLayerRef = useRef<{
     boardSize: number;
     dpr: number;
@@ -882,8 +899,10 @@ export function SpatialRiftStage({
   const [directorHover, setDirectorHover] = useState<boolean>(false);
   const [frameHover, setFrameHover] = useState<boolean>(false);
   const [terrainHover, setTerrainHover] = useState<boolean>(false);
+  const [fogHover, setFogHover] = useState<boolean>(false);
   const [clearHover, setClearHover] = useState<boolean>(false);
   const [reasoningOpen, setReasoningOpen] = useState<boolean>(false);
+  const [matchupCollapsed, setMatchupCollapsed] = useState<boolean>(false);
 
   const triggerImageRedraw = useCallback((): void => {
     setImageTick((n) => n + 1);
@@ -1008,6 +1027,98 @@ export function SpatialRiftStage({
     );
   }, [detail]);
 
+  const matchupOpponent = useMemo<ParticipantInfo | null>(() => {
+    if (!detail || !focalParticipant) return null;
+    if (matchupPartnerId !== null && matchupPartnerId !== focalParticipant.participantId) {
+      const explicit = detail.participants.find((p) => p.participantId === matchupPartnerId);
+      if (explicit) return explicit;
+    }
+    if (
+      focusParticipantId !== null &&
+      focusParticipantId !== focalParticipant.participantId
+    ) {
+      const focused = detail.participants.find((p) => p.participantId === focusParticipantId);
+      if (focused) return focused;
+    }
+    const sameRoleEnemy = detail.participants.find(
+      (p) =>
+        p.side !== focalParticipant.side &&
+        Boolean(focalParticipant.role) &&
+        p.role.toLowerCase() === focalParticipant.role.toLowerCase(),
+    );
+    return (
+      sameRoleEnemy ??
+      detail.participants.find((p) => p.side !== focalParticipant.side) ??
+      null
+    );
+  }, [detail, focalParticipant, matchupPartnerId, focusParticipantId]);
+
+  const matchupChartData = useMemo(() => {
+    if (!detail || !focalParticipant || !matchupOpponent || !interpolated) {
+      return null;
+    }
+    const heroNow = interpolated.participants.find(
+      (p) => p.participantId === focalParticipant.participantId,
+    );
+    const oppNow = interpolated.participants.find(
+      (p) => p.participantId === matchupOpponent.participantId,
+    );
+    if (!heroNow || !oppNow) return null;
+
+    const samples = detail.samples ?? [];
+    const dur = Math.max(1, detail.summary.durationSec || 1);
+    const rawDiffs: Array<{ t: number; diff: number }> = [];
+    let maxAbs = 500;
+    for (let i = 0; i < samples.length; i += 1) {
+      const s = samples[i];
+      const hp = s.participants.find(
+        (p) => p.participantId === focalParticipant.participantId,
+      );
+      const op = s.participants.find(
+        (p) => p.participantId === matchupOpponent.participantId,
+      );
+      if (!hp || !op) continue;
+      const d = hp.totalGold - op.totalGold;
+      rawDiffs.push({ t: s.timestampSec, diff: d });
+      const absD = Math.abs(d);
+      if (absD > maxAbs) maxAbs = absD;
+    }
+
+    const svgW = 132;
+    const svgH = 28;
+    const midY = svgH / 2;
+    const padY = 2.5;
+    const usableH = svgH - padY * 2;
+    const pts = rawDiffs.map((pt) => {
+      const x = clamp(pt.t / dur, 0, 1) * svgW;
+      const y = midY - (pt.diff / maxAbs) * (usableH / 2);
+      return { x, y };
+    });
+
+    const linePath = pts
+      .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+      .join(' ');
+    const areaPath =
+      pts.length > 0
+        ? `${linePath} L${pts[pts.length - 1].x.toFixed(1)},${midY} L${pts[0].x.toFixed(1)},${midY} Z`
+        : '';
+    const playheadX = clamp(currentSec / dur, 0, 1) * svgW;
+
+    return {
+      hero: focalParticipant,
+      opp: matchupOpponent,
+      goldDiff: Math.round(heroNow.totalGold - oppNow.totalGold),
+      levelDiff: Math.round(heroNow.level - oppNow.level),
+      csDiff: Math.round(heroNow.cs - oppNow.cs),
+      linePath,
+      areaPath,
+      svgW,
+      svgH,
+      midY,
+      playheadX,
+    };
+  }, [detail, focalParticipant, matchupOpponent, interpolated, currentSec]);
+
   const activeFocusId =
     focusParticipantId ?? focalParticipant?.participantId ?? null;
   const focusedInfo = useMemo<ParticipantInfo | null>(() => {
@@ -1126,9 +1237,13 @@ export function SpatialRiftStage({
       interpolated.blueTowers,
       interpolated.redTowers,
     );
+    const standingTurretSpecs = CANONICAL_TURRETS.filter((t) => standing.has(t.id));
+    const blindVision = fogOfWar
+      ? computePureBlindVision(detail, currentSec, standingTurretSpecs)
+      : null;
+
     const turretR = Math.max(3, Math.min(4.8, m.boardSize * 0.0072));
-    for (const t of CANONICAL_TURRETS) {
-      if (!standing.has(t.id)) continue;
+    for (const t of standingTurretSpecs) {
       const tx = toScreenX(t.x, m);
       const ty = toScreenY(t.y, m);
       ctx.save();
@@ -1156,30 +1271,129 @@ export function SpatialRiftStage({
       ctx.restore();
     }
 
-    // 2. Subtle ward pulse rings from recent WARD events (up to 90s fade)
-    for (const ev of detail.events) {
-      const upper = ev.type.toUpperCase();
-      if (!upper.includes('WARD')) continue;
+    // 1.5 Pure-blind first-person Fog of War mask composited cleanly over terrain & turrets
+    if (blindVision) {
+      const maskW = Math.max(1, Math.round(m.boardSize * dpr));
+      const maskH = Math.max(1, Math.round(m.boardSize * dpr));
+      if (!fogCanvasRef.current) {
+        fogCanvasRef.current = document.createElement('canvas');
+      }
+      const fCanvas = fogCanvasRef.current;
+      if (fCanvas.width !== maskW || fCanvas.height !== maskH) {
+        fCanvas.width = maskW;
+        fCanvas.height = maskH;
+      }
+      const fCtx = fCanvas.getContext('2d');
+      if (fCtx) {
+        fCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        fCtx.globalCompositeOperation = 'source-over';
+        fCtx.clearRect(0, 0, m.boardSize, m.boardSize);
+        fCtx.fillStyle = 'rgba(6, 6, 9, 0.72)';
+        fCtx.fillRect(0, 0, m.boardSize, m.boardSize);
+
+        fCtx.globalCompositeOperation = 'destination-out';
+        for (const vc of blindVision.circles) {
+          const cx = (clamp(vc.x, 0, RIFT_MAX) / RIFT_MAX) * m.boardSize;
+          const cy = (1 - clamp(vc.y, 0, RIFT_MAX) / RIFT_MAX) * m.boardSize;
+          const r = (vc.radius / RIFT_MAX) * m.boardSize;
+          const grad = fCtx.createRadialGradient(cx, cy, r * 0.56, cx, cy, r);
+          grad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+          grad.addColorStop(0.72, 'rgba(0, 0, 0, 0.92)');
+          grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          fCtx.fillStyle = grad;
+          fCtx.beginPath();
+          fCtx.arc(cx, cy, r, 0, Math.PI * 2);
+          fCtx.fill();
+        }
+        fCtx.globalCompositeOperation = 'source-over';
+
+        ctx.save();
+        traceRoundedRect(
+          ctx,
+          m.originX,
+          m.originY,
+          m.boardSize,
+          m.boardSize,
+          m.boardSize * 0.024,
+        );
+        ctx.clip();
+        ctx.drawImage(fCanvas, m.originX, m.originY, m.boardSize, m.boardSize);
+        ctx.restore();
+      }
+    }
+
+    // 2. Subtle ward pulse rings from recent WARD events (allied only in fog mode)
+    const wardSourceEvents = blindVision
+      ? blindVision.activeWards
+      : detail.events.filter((ev) => {
+          if (!ev.type.toUpperCase().includes('WARD')) return false;
+          const age = currentSec - ev.timestampSec;
+          if (age < 0) return false;
+          return ev.expiresAtSec ? currentSec < ev.expiresAtSec : age <= 90;
+        });
+
+    for (const ev of wardSourceEvents) {
+      if (ev.x === 0 && ev.y === 0) continue;
       const age = currentSec - ev.timestampSec;
-      if (age < 0 || age > 90) continue;
       const wx = toScreenX(ev.x, m);
       const wy = toScreenY(ev.y, m);
-      const baseColor = ev.side === 'red' ? '239, 68, 68' : '59, 130, 246';
-      const visionR = m.boardSize * 0.056;
-      const fade = 1 - age / 90;
+      const wardTypeUpper = (ev.wardType ?? '').toUpperCase();
+      const isControlWard = wardTypeUpper === 'CONTROL_WARD';
+      const isBlueTrinket = wardTypeUpper === 'BLUE_TRINKET';
+      const baseColor = isControlWard
+        ? '245, 158, 11'
+        : isBlueTrinket
+          ? '56, 189, 248'
+          : ev.side === 'red'
+            ? '239, 68, 68'
+            : blindVision
+              ? '16, 185, 129'
+              : '59, 130, 246';
+      const visionRadiusWorld = ev.visionRadius && ev.visionRadius > 0 ? ev.visionRadius : 900;
+      const visionR = blindVision
+        ? (visionRadiusWorld / RIFT_MAX) * m.boardSize
+        : m.boardSize * 0.056;
+      const maxLife = ev.expiresAtSec ? Math.max(10, ev.expiresAtSec - ev.timestampSec) : 90;
+      const fade = isControlWard ? 0.72 : clamp(1 - age / maxLife, 0.2, 1);
 
       ctx.save();
       ctx.beginPath();
       ctx.arc(wx, wy, visionR, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(${baseColor}, ${(fade * 0.045).toFixed(3)})`;
-      ctx.fill();
-      ctx.strokeStyle = `rgba(${baseColor}, ${(fade * 0.22).toFixed(3)})`;
-      ctx.lineWidth = 0.8;
+      if (!blindVision) {
+        ctx.fillStyle = `rgba(${baseColor}, ${(fade * 0.045).toFixed(3)})`;
+        ctx.fill();
+      }
+      ctx.strokeStyle = `rgba(${baseColor}, ${(fade * (blindVision ? 0.26 : 0.22)).toFixed(3)})`;
+      ctx.lineWidth = 0.85;
       ctx.setLineDash([2, 4]);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      if (age <= 3) {
+      // Crisp ward marker glyph (amber diamond for control ward, blue/emerald dot for trinkets)
+      if (blindVision || isControlWard || isBlueTrinket) {
+        if (isControlWard) {
+          const ds = 3.8;
+          ctx.save();
+          ctx.translate(wx, wy);
+          ctx.rotate(Math.PI / 4);
+          ctx.fillStyle = '#F59E0B';
+          ctx.strokeStyle = 'rgba(9, 9, 11, 0.92)';
+          ctx.lineWidth = 1.4;
+          ctx.fillRect(-ds, -ds, ds * 2, ds * 2);
+          ctx.strokeRect(-ds, -ds, ds * 2, ds * 2);
+          ctx.restore();
+        } else {
+          ctx.beginPath();
+          ctx.arc(wx, wy, 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = isBlueTrinket ? '#38BDF8' : '#10B981';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(9, 9, 11, 0.92)';
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+        }
+      }
+
+      if (age >= 0 && age <= 3) {
         const pulse = age / 3;
         ctx.beginPath();
         ctx.arc(wx, wy, visionR * (0.2 + pulse * 0.9), 0, Math.PI * 2);
@@ -1207,6 +1421,15 @@ export function SpatialRiftStage({
       const isKill = upper.includes('KILL');
       const isTower = upper.includes('TOWER') || upper.includes('TURRET');
       if (!isObj && !isKill && !isTower) continue;
+
+      if (blindVision && isKill && ev.side !== blindVision.focalSide) {
+        const seen = blindVision.circles.some((c) => {
+          const dx = ev.x - c.x;
+          const dy = ev.y - c.y;
+          return dx * dx + dy * dy <= c.radius * c.radius;
+        });
+        if (!seen) continue;
+      }
 
       const ex = toScreenX(ev.x, m);
       const ey = toScreenY(ev.y, m);
@@ -1239,13 +1462,18 @@ export function SpatialRiftStage({
       drawCameraBracket(ctx, selectedPivot, m);
     }
 
-    // 5. Smooth ±15s trail for hovered or focused champion
+    // 5. Smooth ±15s trail for hovered or focused champion (never leak hidden enemy trail in fog mode)
     const trailTargetId = hoveredParticipantId ?? activeFocusId;
     if (trailTargetId !== null) {
       const targetInfo = detail.participants.find(
         (p) => p.participantId === trailTargetId,
       );
-      if (targetInfo) {
+      const isHiddenEnemy =
+        blindVision !== null &&
+        targetInfo !== undefined &&
+        targetInfo.side !== blindVision.focalSide &&
+        !blindVision.visibleEnemyIds.has(targetInfo.participantId);
+      if (targetInfo && !isHiddenEnemy) {
         const { past, future } = sampleHeroWindowTrail(
           detail,
           trailTargetId,
@@ -1305,6 +1533,14 @@ export function SpatialRiftStage({
     for (const ps of interpolated.participants) {
       const info = infoById.get(ps.participantId);
       if (!info) continue;
+      // 100% HIDE every enemy champion outside allied vision in pure-blind fog mode
+      if (
+        blindVision &&
+        info.side !== blindVision.focalSide &&
+        !blindVision.visibleEnemyIds.has(info.participantId)
+      ) {
+        continue;
+      }
       const isFocused = ps.participantId === activeFocusId;
       const isHovered = ps.participantId === hoveredParticipantId;
       const r = isFocused || isHovered ? baseHeroR * 1.13 : baseHeroR;
@@ -1319,6 +1555,54 @@ export function SpatialRiftStage({
         sy: trueSy,
         radius: r,
       });
+    }
+
+    // Last-seen markers for hidden enemy champions in pure-blind fog mode
+    if (blindVision && blindVision.lastSeen.length > 0) {
+      const markerR = Math.max(9.5, baseHeroR * 0.84);
+      ctx.save();
+      for (const ls of blindVision.lastSeen) {
+        const lx = toScreenX(ls.x, m);
+        const ly = toScreenY(ls.y, m);
+
+        ctx.beginPath();
+        ctx.arc(lx, ly, markerR, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(9, 9, 11, 0.52)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(212, 212, 216, 0.38)';
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([3, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.beginPath();
+        ctx.arc(lx, ly, 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.72)';
+        ctx.fill();
+
+        const label = `${ls.championCn} · ${ls.ageSec}s前`;
+        ctx.font = `500 9.5px ${UI_FONT}`;
+        const tw = ctx.measureText(label).width;
+        const pw = tw + 8;
+        const ph = 15;
+        const px = clamp(lx, m.originX + pw / 2 + 4, m.originX + m.boardSize - pw / 2 - 4);
+        const py = clamp(
+          ly + markerR + 10,
+          m.originY + ph / 2 + 4,
+          m.originY + m.boardSize - ph / 2 - 4,
+        );
+        traceRoundedRect(ctx, px - pw / 2, py - ph / 2, pw, ph, 4);
+        ctx.fillStyle = 'rgba(13, 13, 17, 0.84)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(212, 212, 216, 0.22)';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(228, 228, 231, 0.86)';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, px, py + 0.5);
+      }
+      ctx.restore();
     }
 
     // Light screen-space de-overlapping when champions stack tightly in pit fights.
@@ -1554,6 +1838,7 @@ export function SpatialRiftStage({
     imageTick,
     mapTick,
     terrainMode,
+    fogOfWar,
     triggerImageRedraw,
     triggerMapRedraw,
   ]);
@@ -1595,9 +1880,12 @@ export function SpatialRiftStage({
       const id = hitTestHero(e.clientX, e.clientY);
       if (id !== null) {
         onFocusParticipant(id === focusParticipantId ? null : id);
+        if (onSelectMatchupPartner && focalParticipant && id !== focalParticipant.participantId) {
+          onSelectMatchupPartner(id === matchupPartnerId ? null : id);
+        }
       }
     },
-    [hitTestHero, focusParticipantId, onFocusParticipant],
+    [hitTestHero, focusParticipantId, onFocusParticipant, onSelectMatchupPartner, focalParticipant, matchupPartnerId],
   );
 
   const directorToastDot =
@@ -1781,6 +2069,49 @@ export function SpatialRiftStage({
               </button>
             </>
           ) : null}
+
+          {onToggleFogOfWar ? (
+            <button
+              type="button"
+              onClick={onToggleFogOfWar}
+              onMouseEnter={() => setFogHover(true)}
+              onMouseLeave={() => setFogHover(false)}
+              title="纯盲第一视角战争迷雾 (V)"
+              aria-label="切换纯盲第一视角战争迷雾"
+              aria-pressed={fogOfWar}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                height: 22,
+                padding: '0 7px',
+                borderRadius: 5,
+                border: fogOfWar
+                  ? '1px solid rgba(245, 158, 11, 0.42)'
+                  : '1px solid rgba(255, 255, 255, 0.07)',
+                background: fogHover
+                  ? fogOfWar
+                    ? 'rgba(245, 158, 11, 0.2)'
+                    : 'rgba(255, 255, 255, 0.08)'
+                  : fogOfWar
+                    ? 'rgba(245, 158, 11, 0.13)'
+                    : 'transparent',
+                color: fogOfWar ? '#FDE68A' : '#71717A',
+                fontSize: 11,
+                fontWeight: 500,
+                cursor: 'pointer',
+                transition: 'background 120ms ease, color 120ms ease, border-color 120ms ease',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {fogOfWar ? (
+                <EyeOff size={11.5} strokeWidth={1.5} />
+              ) : (
+                <Eye size={11.5} strokeWidth={1.5} />
+              )}
+              <span>迷雾</span>
+            </button>
+          ) : null}
         </div>
 
         {/* Center: ONE single-line ambient headline strictly <= 28 chars */}
@@ -1828,6 +2159,23 @@ export function SpatialRiftStage({
               >
                 {ambientHeadline.text}
               </span>
+              {detail?.summary.source === 'scout' ? (
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 600,
+                    lineHeight: 1,
+                    padding: '2px 5px',
+                    borderRadius: 4,
+                    color: '#38BDF8',
+                    background: 'rgba(56, 189, 248, 0.12)',
+                    border: '1px solid rgba(56, 189, 248, 0.28)',
+                    flexShrink: 0,
+                  }}
+                >
+                  侦察
+                </span>
+              ) : null}
               <button
                 type="button"
                 onClick={() => {
@@ -1858,6 +2206,42 @@ export function SpatialRiftStage({
               >
                 <X size={12} strokeWidth={1.5} />
               </button>
+            </div>
+          ) : detail?.summary.source === 'scout' ? (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                lineHeight: 1,
+                pointerEvents: 'auto',
+              }}
+            >
+              <span
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: 500,
+                  color: '#D4D4D8',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {detail.summary.focalChampionCn}
+              </span>
+              <span
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 600,
+                  lineHeight: 1,
+                  padding: '2px 5px',
+                  borderRadius: 4,
+                  color: '#38BDF8',
+                  background: 'rgba(56, 189, 248, 0.12)',
+                  border: '1px solid rgba(56, 189, 248, 0.28)',
+                  flexShrink: 0,
+                }}
+              >
+                侦察
+              </span>
             </div>
           ) : null}
         </div>
@@ -2237,6 +2621,257 @@ export function SpatialRiftStage({
             </>
           ) : null}
         </div>
+      ) : null}
+
+      {/* Compact bottom-right Matchup Micro-Chart sitting cleanly above the CTA pills */}
+      {matchupChartData ? (
+        matchupCollapsed ? (
+          <button
+            type="button"
+            onClick={() => setMatchupCollapsed(false)}
+            title="展开对位曲线"
+            style={{
+              position: 'absolute',
+              right: 16,
+              bottom: 50,
+              zIndex: 5,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              height: 24,
+              padding: '0 9px',
+              borderRadius: 9999,
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+              background: 'rgba(14, 14, 18, 0.78)',
+              backdropFilter: 'blur(16px)',
+              WebkitBackdropFilter: 'blur(16px)',
+              color: '#A1A1AA',
+              fontSize: 10.5,
+              fontWeight: 500,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <Swords size={11} strokeWidth={1.5} />
+            <span>对位差</span>
+            <span
+              style={{
+                fontFamily: MONO_FONT,
+                color:
+                  matchupChartData.goldDiff > 0
+                    ? '#10B981'
+                    : matchupChartData.goldDiff < 0
+                      ? '#EF4444'
+                      : '#71717A',
+              }}
+            >
+              {matchupChartData.goldDiff > 0 ? '+' : ''}
+              {matchupChartData.goldDiff}g
+            </span>
+          </button>
+        ) : (
+          <div
+            aria-label="对位经济曲线"
+            style={{
+              position: 'absolute',
+              right: 16,
+              bottom: 50,
+              zIndex: 5,
+              width: 218,
+              borderRadius: 10,
+              border: '1px solid rgba(255, 255, 255, 0.085)',
+              background: 'rgba(14, 14, 18, 0.8)',
+              backdropFilter: 'blur(18px)',
+              WebkitBackdropFilter: 'blur(18px)',
+              boxShadow: '0 10px 26px rgba(0, 0, 0, 0.36)',
+              padding: '7px 9px 7px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                minWidth: 0,
+              }}
+            >
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: 10.5,
+                  fontWeight: 500,
+                  color: '#E4E4E7',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  minWidth: 0,
+                }}
+              >
+                <span
+                  style={{
+                    width: 5,
+                    height: 5,
+                    borderRadius: 9999,
+                    background: matchupChartData.hero.side === 'red' ? '#EF4444' : '#3B82F6',
+                    flexShrink: 0,
+                  }}
+                />
+                <span>{truncateRunes(matchupChartData.hero.championCn, 4)}</span>
+                <span style={{ color: '#52525B', fontSize: 9.5 }}>vs</span>
+                <span
+                  style={{
+                    width: 5,
+                    height: 5,
+                    borderRadius: 9999,
+                    background: matchupChartData.opp.side === 'red' ? '#EF4444' : '#3B82F6',
+                    flexShrink: 0,
+                  }}
+                />
+                <span>{truncateRunes(matchupChartData.opp.championCn, 4)}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMatchupCollapsed(true)}
+                aria-label="收起对位曲线"
+                style={{
+                  width: 16,
+                  height: 16,
+                  borderRadius: 4,
+                  border: 'none',
+                  background: 'transparent',
+                  color: '#71717A',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  padding: 0,
+                  flexShrink: 0,
+                }}
+              >
+                <X size={10.5} strokeWidth={1.6} />
+              </button>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <svg
+                width={matchupChartData.svgW}
+                height={matchupChartData.svgH}
+                viewBox={`0 0 ${matchupChartData.svgW} ${matchupChartData.svgH}`}
+                style={{ display: 'block', flexShrink: 0, overflow: 'visible' }}
+              >
+                <defs>
+                  <clipPath id="rs-mu-pos">
+                    <rect x={0} y={0} width={matchupChartData.svgW} height={matchupChartData.midY} />
+                  </clipPath>
+                  <clipPath id="rs-mu-neg">
+                    <rect
+                      x={0}
+                      y={matchupChartData.midY}
+                      width={matchupChartData.svgW}
+                      height={matchupChartData.midY}
+                    />
+                  </clipPath>
+                </defs>
+                <line
+                  x1={0}
+                  y1={matchupChartData.midY}
+                  x2={matchupChartData.svgW}
+                  y2={matchupChartData.midY}
+                  stroke="rgba(255, 255, 255, 0.14)"
+                  strokeDasharray="2 2"
+                  strokeWidth={0.8}
+                />
+                {matchupChartData.areaPath ? (
+                  <>
+                    <path
+                      d={matchupChartData.areaPath}
+                      fill="rgba(16, 185, 129, 0.18)"
+                      clipPath="url(#rs-mu-pos)"
+                    />
+                    <path
+                      d={matchupChartData.areaPath}
+                      fill="rgba(239, 68, 68, 0.18)"
+                      clipPath="url(#rs-mu-neg)"
+                    />
+                    <path
+                      d={matchupChartData.linePath}
+                      fill="none"
+                      stroke="#10B981"
+                      strokeWidth={1.2}
+                      clipPath="url(#rs-mu-pos)"
+                    />
+                    <path
+                      d={matchupChartData.linePath}
+                      fill="none"
+                      stroke="#EF4444"
+                      strokeWidth={1.2}
+                      clipPath="url(#rs-mu-neg)"
+                    />
+                  </>
+                ) : null}
+                <line
+                  x1={matchupChartData.playheadX}
+                  y1={0}
+                  x2={matchupChartData.playheadX}
+                  y2={matchupChartData.svgH}
+                  stroke="rgba(250, 250, 250, 0.8)"
+                  strokeWidth={1}
+                />
+              </svg>
+
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                  fontFamily: MONO_FONT,
+                  fontSize: 9.5,
+                  fontVariantNumeric: 'tabular-nums',
+                  lineHeight: 1.15,
+                  flex: 1,
+                  minWidth: 0,
+                  textAlign: 'right',
+                }}
+              >
+                <span
+                  title="经济差"
+                  style={{
+                    color:
+                      matchupChartData.goldDiff > 0
+                        ? '#10B981'
+                        : matchupChartData.goldDiff < 0
+                          ? '#EF4444'
+                          : '#A1A1AA',
+                  fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {matchupChartData.goldDiff > 0 ? '+' : ''}
+                  {matchupChartData.goldDiff}g
+                </span>
+                <span
+                  title="等级差 / 补刀差"
+                  style={{ color: '#A1A1AA', fontSize: 9, whiteSpace: 'nowrap' }}
+                >
+                  Lv{matchupChartData.levelDiff >= 0 ? `+${matchupChartData.levelDiff}` : matchupChartData.levelDiff}{' '}
+                  {matchupChartData.csDiff >= 0 ? `+${matchupChartData.csDiff}` : matchupChartData.csDiff}刀
+                </span>
+              </div>
+            </div>
+          </div>
+        )
       ) : null}
 
       {/* Bottom-right crisp frosted action pills */}

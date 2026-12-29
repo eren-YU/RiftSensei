@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Cpu,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
@@ -68,6 +69,32 @@ interface ProviderPreset {
   needsKey: boolean;
   keyPlaceholder: string;
 }
+
+function compareSemver(latest: string, current: string): number {
+  const parse = (v: string): number[] => {
+    const cleaned = v.trim().replace(/^v/i, '').split('-')[0].split('+')[0];
+    return cleaned
+      .split('.')
+      .map((part) => Number.parseInt(part, 10))
+      .map((n) => (Number.isFinite(n) && n >= 0 ? n : 0));
+  };
+  const a = parse(latest);
+  const b = parse(current);
+  const len = Math.max(a.length, b.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (av !== bv) return av > bv ? 1 : -1;
+  }
+  return 0;
+}
+
+type UpdateCheckState =
+  | { status: 'idle' }
+  | { status: 'checking' }
+  | { status: 'latest'; current: string }
+  | { status: 'available'; latestTag: string; url: string }
+  | { status: 'error' };
 
 interface FeedbackState {
   kind: 'ok' | 'err';
@@ -1014,6 +1041,7 @@ export function ByokSettingsModal({
   const [backupFeedback, setBackupFeedback] = useState<FeedbackState | null>(null);
   const [systemFeedback, setSystemFeedback] = useState<FeedbackState | null>(null);
   const [shutdownMsg, setShutdownMsg] = useState<string | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckState>({ status: 'idle' });
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const refreshStatsRef = useRef(onRefreshStorageStats);
@@ -1062,6 +1090,7 @@ export function ByokSettingsModal({
       setConfirmShutdown(false);
       setShuttingDown(false);
       setShutdownMsg(null);
+      setUpdateCheck({ status: 'idle' });
       setShowKey(false);
       setApiKey('');
 
@@ -1405,6 +1434,39 @@ export function ByokSettingsModal({
     [onImportRules, showTimedFeedback],
   );
 
+  const handleCheckUpdate = useCallback(async () => {
+    if (updateCheck.status === 'checking') {
+      return;
+    }
+    const currentVer = storageStats?.appVersion || status?.appVersion || 'v1.3.0';
+    setUpdateCheck({ status: 'checking' });
+    try {
+      const resp = await fetch(
+        'https://api.github.com/repos/eren-YU/RiftSensei/releases/latest',
+        { headers: { Accept: 'application/vnd.github+json' } },
+      );
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const data = (await resp.json()) as { tag_name?: string; html_url?: string };
+      const latestTag = typeof data.tag_name === 'string' ? data.tag_name.trim() : '';
+      if (!latestTag) {
+        throw new Error('empty tag');
+      }
+      const rawUrl = typeof data.html_url === 'string' ? data.html_url.trim() : '';
+      const safeUrl = rawUrl.startsWith('https://')
+        ? rawUrl
+        : 'https://github.com/eren-YU/RiftSensei/releases/latest';
+      if (compareSemver(latestTag, currentVer) > 0) {
+        setUpdateCheck({ status: 'available', latestTag, url: safeUrl });
+      } else {
+        setUpdateCheck({ status: 'latest', current: currentVer });
+      }
+    } catch {
+      setUpdateCheck({ status: 'error' });
+    }
+  }, [updateCheck.status, storageStats?.appVersion, status?.appVersion]);
+
   const handleShutdown = useCallback(async () => {
     if (!onShutdownEngine || shuttingDown) {
       return;
@@ -1446,7 +1508,7 @@ export function ByokSettingsModal({
   const archivedCount = storageStats?.archivedMatchCount ?? status?.archivedMatchCount ?? 0;
   const maxArchived = storageStats?.maxArchivedMatches ?? prefsDraft.maxArchivedMatches;
   const ruleCount = rules?.length ?? storageStats?.rulesCount ?? 0;
-  const versionLabel = storageStats?.appVersion || status?.appVersion || 'v1.2.0';
+  const versionLabel = storageStats?.appVersion || status?.appVersion || 'v1.3.0';
   const launchAtLoginSupported = Boolean(storageStats?.launchAtLoginSupported);
   const detectedCfgHint = storageStats?.detectedGameCfgPath;
   const detectedReplayHint = storageStats?.detectedReplayDirs?.[0];
@@ -2375,17 +2437,90 @@ export function ByokSettingsModal({
                       </div>
 
                       <div className="rs-set-actions">
-                        <button
-                          type="button"
-                          className="rs-set-btn"
-                          onClick={() => {
-                            onClose();
-                            onOpenShortcuts?.();
-                          }}
-                        >
-                          <Keyboard size={13} strokeWidth={1.5} />
-                          <span>查看快捷键速查 (?)</span>
-                        </button>
+                        <div className="rs-set-btn-group">
+                          <button
+                            type="button"
+                            className="rs-set-btn"
+                            onClick={() => {
+                              onClose();
+                              onOpenShortcuts?.();
+                            }}
+                          >
+                            <Keyboard size={13} strokeWidth={1.5} />
+                            <span>查看快捷键速查 (?)</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            className="rs-set-btn"
+                            disabled={updateCheck.status === 'checking'}
+                            onClick={() => void handleCheckUpdate()}
+                          >
+                            {updateCheck.status === 'checking' ? (
+                              <Loader2 size={13} strokeWidth={1.5} className="rs-set-spin" />
+                            ) : (
+                              <RefreshCw size={13} strokeWidth={1.5} />
+                            )}
+                            <span>检查新版本</span>
+                          </button>
+                        </div>
+
+                        {updateCheck.status === 'latest' && (
+                          <span
+                            className="rs-set-feedback is-ok"
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: 999,
+                              border: '1px solid rgba(16, 185, 129, 0.28)',
+                              background: 'rgba(16, 185, 129, 0.08)',
+                              maxWidth: 'none',
+                            }}
+                          >
+                            <CheckCircle2 size={12} strokeWidth={1.5} />
+                            <span>{`已是最新版本 (${updateCheck.current})`}</span>
+                          </span>
+                        )}
+
+                        {updateCheck.status === 'available' && (
+                          <a
+                            href={updateCheck.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 5,
+                              padding: '3px 9px',
+                              borderRadius: 999,
+                              border: '1px solid rgba(245, 158, 11, 0.36)',
+                              background: 'rgba(245, 158, 11, 0.1)',
+                              color: '#FBBF24',
+                              fontSize: 11,
+                              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                              textDecoration: 'none',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            <span>{`发现新版本 ${updateCheck.latestTag} · 前往下载`}</span>
+                            <ExternalLink size={11} strokeWidth={1.5} />
+                          </a>
+                        )}
+
+                        {updateCheck.status === 'error' && (
+                          <span
+                            className="rs-set-feedback is-err"
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: 999,
+                              border: '1px solid rgba(239, 68, 68, 0.28)',
+                              background: 'rgba(239, 68, 68, 0.08)',
+                              maxWidth: 'none',
+                            }}
+                          >
+                            <AlertCircle size={12} strokeWidth={1.5} />
+                            <span>检查失败，请稍后重试</span>
+                          </span>
+                        )}
                       </div>
                     </section>
                   </>

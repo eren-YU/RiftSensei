@@ -487,6 +487,21 @@ func parseRoflStatsParticipants(
 		}
 		goldByPID[pid] = gold
 
+		spell1 := roflInt(row, "SUMMONER_SPELL_1", "SPELL1_ID", "spell1Id", "summoner1Id")
+		spell2 := roflInt(row, "SUMMONER_SPELL_2", "SPELL2_ID", "spell2Id", "summoner2Id")
+		spell1Name, _ := gamedata.LookupSummonerSpell(spell1)
+		spell2Name, _ := gamedata.LookupSummonerSpell(spell2)
+
+		keystone := roflInt(row, "PERK0", "perk0")
+		keystoneName := gamedata.LookupKeystone(keystone)
+
+		trinket := roflInt(row, "ITEM6", "item6")
+		trinketName := gamedata.LookupTrinket(trinket)
+
+		dmgDealt := roflInt(row, "TOTAL_DAMAGE_DEALT_TO_CHAMPIONS", "totalDamageDealtToChampions")
+		dmgTaken := roflInt(row, "TOTAL_DAMAGE_TAKEN", "totalDamageTaken")
+		vision := roflInt(row, "VISION_SCORE", "visionScore")
+
 		winRaw := strings.ToLower(firstNonEmpty(roflStr(row, "WIN"), roflStr(row, "win")))
 		isWin := winRaw == "win" || winRaw == "true" || winRaw == "1"
 		winByPID[pid] = isWin
@@ -523,20 +538,34 @@ func parseRoflStatsParticipants(
 		}
 
 		out = append(out, contracts.ParticipantInfo{
-			ParticipantId: pid,
-			Side:          side,
-			Role:          role,
-			SummonerName:  name,
-			ChampionKey:   champKey,
-			ChampionCn:    champCn,
-			ChampionId:    champID,
-			IsFocal:       isFocal,
-			FinalKills:    kills,
-			FinalDeaths:   deaths,
-			FinalAssists:  assists,
-			ItemEvents:    items,
+			ParticipantId:  pid,
+			Side:           side,
+			Role:           role,
+			SummonerName:   name,
+			ChampionKey:    champKey,
+			ChampionCn:     champCn,
+			ChampionId:     champID,
+			IsFocal:        isFocal,
+			FinalKills:     kills,
+			FinalDeaths:    deaths,
+			FinalAssists:   assists,
+			ItemEvents:     items,
+			Spell1Id:       spell1,
+			Spell2Id:       spell2,
+			Spell1NameCn:   spell1Name,
+			Spell2NameCn:   spell2Name,
+			KeystoneId:     keystone,
+			KeystoneNameCn: keystoneName,
+			TrinketItemId:  trinket,
+			TrinketNameCn:  trinketName,
+			DamageDealt:    dmgDealt,
+			DamageTaken:    dmgTaken,
+			VisionScore:    vision,
+			FinalGold:      gold,
 		})
 	}
+
+	populateCombatRatios(out)
 
 	if !hasFocal && len(out) > 0 {
 		out[0].IsFocal = true

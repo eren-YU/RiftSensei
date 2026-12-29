@@ -21,6 +21,7 @@ import type {
   RuleAuditMark,
   StorageClearResponse,
   StorageStats,
+  SummonerScoutResponse,
   SyncMatchesResponse,
   TacticalRule,
   TacticalVector,
@@ -97,6 +98,8 @@ export interface StudioStore {
   focusParticipantId: number | null;
   customVectors: CustomVectorOverlay | null;
   terrainMode: TerrainMode;
+  fogOfWar: boolean;
+  matchupPartnerId: number | null;
   directorFollow: boolean;
 
   // Shell overlays & modals
@@ -107,6 +110,8 @@ export interface StudioStore {
   cmdTab: CmdTab;
   settingsOpen: boolean;
   shortcutsOpen: boolean;
+  scoutOpen: boolean;
+  scoutInitialQuery: string;
   directorToast: DirectorToast | null;
 
   // Preferences, Storage & Evolution
@@ -146,6 +151,8 @@ export interface StudioStore {
   clearVectors: () => void;
   setTerrainMode: (mode: TerrainMode) => void;
   toggleTerrainMode: () => void;
+  toggleFogOfWar: () => void;
+  setMatchupPartnerId: (id: number | null) => void;
   toggleDirectorFollow: () => Promise<void>;
   setStudioView: (view: StudioView) => void;
   toggleStudioView: () => void;
@@ -159,6 +166,10 @@ export interface StudioStore {
   setSettingsOpen: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
   toggleShortcuts: () => void;
+  openScout: (initialQuery?: string) => void;
+  setScoutOpen: (open: boolean) => void;
+  searchSummoner: (riotId: string) => Promise<SummonerScoutResponse>;
+  loadScoutMatch: (match: MatchSummary, puuid: string) => Promise<void>;
   seekDirector: (overrideSec?: number, overrideSpeed?: number) => Promise<DirectorResponse | null>;
   runSemanticAudit: () => Promise<RuleAuditMark[] | null>;
   runBatchAudit: (matchIds: string[]) => Promise<void>;
@@ -293,6 +304,8 @@ export function useStudioStore(): StudioStore {
   const [focusParticipantId, setFocusParticipantId] = useState<number | null>(null);
   const [customVectors, setCustomVectors] = useState<CustomVectorOverlay | null>(null);
   const [terrainMode, setTerrainModeState] = useState<TerrainMode>(readInitialTerrainMode);
+  const [fogOfWar, setFogOfWar] = useState<boolean>(false);
+  const [matchupPartnerId, setMatchupPartnerId] = useState<number | null>(null);
   const [directorFollow, setDirectorFollow] = useState<boolean>(false);
 
   const [studioView, setStudioViewState] = useState<StudioView>('stage');
@@ -302,6 +315,8 @@ export function useStudioStore(): StudioStore {
   const [cmdTab, setCmdTab] = useState<CmdTab>('ask');
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [scoutOpen, setScoutOpen] = useState<boolean>(false);
+  const [scoutInitialQuery, setScoutInitialQuery] = useState<string>('');
   const [directorToast, setDirectorToast] = useState<DirectorToast | null>(null);
 
   const [preferences, setPreferences] = useState<AppPreferences>(() =>
@@ -341,6 +356,7 @@ export function useStudioStore(): StudioStore {
   const cmdOpenRef = useRef<boolean>(false);
   const settingsOpenRef = useRef<boolean>(false);
   const shortcutsOpenRef = useRef<boolean>(false);
+  const scoutOpenRef = useRef<boolean>(false);
   const studioViewRef = useRef<StudioView>('stage');
   const preferencesRef = useRef<AppPreferences>(preferences);
   const tabHudOpenRef = useRef<boolean>(false);
@@ -365,6 +381,7 @@ export function useStudioStore(): StudioStore {
   cmdOpenRef.current = cmdOpen;
   settingsOpenRef.current = settingsOpen;
   shortcutsOpenRef.current = shortcutsOpen;
+  scoutOpenRef.current = scoutOpen;
   studioViewRef.current = studioView;
   preferencesRef.current = preferences;
   tabHudOpenRef.current = tabHudOpen;
@@ -501,6 +518,7 @@ export function useStudioStore(): StudioStore {
       setCustomVectors(null);
       setFrameAnalysis(null);
       setFrameError(null);
+      setMatchupPartnerId(null);
       setSelectedMatchId(matchId);
       selectedMatchIdRef.current = matchId;
 
@@ -606,8 +624,68 @@ export function useStudioStore(): StudioStore {
   const toggleShortcuts = useCallback(() => {
     setCmdOpen(false);
     setSettingsOpen(false);
+    setScoutOpen(false);
     setShortcutsOpen((prev) => !prev);
   }, []);
+
+  const toggleFogOfWar = useCallback(() => {
+    setFogOfWar((prev) => !prev);
+  }, []);
+
+  const openScout = useCallback((initialQuery = '') => {
+    setCmdOpen(false);
+    setSettingsOpen(false);
+    setShortcutsOpen(false);
+    setTabHudOpen(false);
+    setScoutInitialQuery(initialQuery.trim());
+    setScoutOpen(true);
+  }, []);
+
+  const searchSummoner = useCallback(async (riotId: string): Promise<SummonerScoutResponse> => {
+    const q = riotId.trim();
+    if (!q) {
+      throw new Error('请输入 GameName#Tag');
+    }
+    return fetchJson<SummonerScoutResponse>(
+      `/api/scout/summoner?name=${encodeURIComponent(q)}&limit=20`,
+    );
+  }, []);
+
+  const loadScoutMatch = useCallback(
+    async (match: MatchSummary, puuid: string): Promise<void> => {
+      setIsPlaying(false);
+      setLoading(true);
+      setError(null);
+      setAuditError(null);
+      setCustomVectors(null);
+      setFrameAnalysis(null);
+      setFrameError(null);
+      setMatchupPartnerId(null);
+      setStudioViewState('stage');
+      studioViewRef.current = 'stage';
+
+      try {
+        const params = new URLSearchParams();
+        if (puuid) params.set('puuid', puuid);
+        if (match.gameId > 0) params.set('gameId', String(match.gameId));
+        const data = await fetchJson<MatchDetail>(
+          `/api/scout/matches/${encodeURIComponent(match.matchId)}?${params.toString()}`,
+        );
+        // Keep selectedMatchId strictly separate from personal rail matches;
+        // apply detail directly onto stage so personal list & G Evolution stay 100% pure!
+        setSelectedMatchId(data.summary.matchId);
+        selectedMatchIdRef.current = data.summary.matchId;
+        applySelectedDetail(data);
+        showToast(`已载入侦察对局 · ${data.summary.focalChampionCn}`, 'scout');
+      } catch (err) {
+        setError(extractErrorMessage(err));
+        throw err;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applySelectedDetail, showToast],
+  );
 
   const refreshStorageStats = useCallback(async (): Promise<StorageStats | null> => {
     if (isStaticDemo) {
@@ -2123,6 +2201,11 @@ export function useStudioStore(): StudioStore {
         return;
       }
       if (e.key === 'Escape') {
+        if (scoutOpenRef.current) {
+          e.preventDefault();
+          setScoutOpen(false);
+          return;
+        }
         if (shortcutsOpenRef.current) {
           e.preventDefault();
           setShortcutsOpen(false);
@@ -2177,8 +2260,25 @@ export function useStudioStore(): StudioStore {
         return;
       }
 
-      // Skip stage shortcuts while command palette, settings modal, or shortcut modal is open
-      if (cmdOpenRef.current || settingsOpenRef.current || shortcutsOpenRef.current) {
+      // Skip stage shortcuts while command palette, settings, scout, or shortcut modal is open
+      if (
+        cmdOpenRef.current ||
+        settingsOpenRef.current ||
+        shortcutsOpenRef.current ||
+        scoutOpenRef.current
+      ) {
+        return;
+      }
+
+      if (lowerKey === 'v') {
+        e.preventDefault();
+        toggleFogOfWar();
+        return;
+      }
+
+      if (lowerKey === 's') {
+        e.preventDefault();
+        openScout('');
         return;
       }
 
@@ -2284,10 +2384,12 @@ export function useStudioStore(): StudioStore {
     clearVectors,
     inspectCurrentFrameWithAI,
     jumpToPivot,
+    openScout,
     runSemanticAudit,
     seekDirector,
     seekTo,
     selectMatch,
+    toggleFogOfWar,
     togglePlay,
     toggleStudioView,
     toggleTerrainMode,
@@ -2310,6 +2412,8 @@ export function useStudioStore(): StudioStore {
     focusParticipantId,
     customVectors,
     terrainMode,
+    fogOfWar,
+    matchupPartnerId,
     directorFollow,
 
     studioView,
@@ -2319,6 +2423,8 @@ export function useStudioStore(): StudioStore {
     cmdTab,
     settingsOpen,
     shortcutsOpen,
+    scoutOpen,
+    scoutInitialQuery,
     directorToast,
 
     preferences,
@@ -2353,6 +2459,8 @@ export function useStudioStore(): StudioStore {
     clearVectors,
     setTerrainMode,
     toggleTerrainMode,
+    toggleFogOfWar,
+    setMatchupPartnerId,
     toggleDirectorFollow,
     setStudioView,
     toggleStudioView,
@@ -2366,6 +2474,10 @@ export function useStudioStore(): StudioStore {
     setSettingsOpen,
     setShortcutsOpen,
     toggleShortcuts,
+    openScout,
+    setScoutOpen,
+    searchSummoner,
+    loadScoutMatch,
     seekDirector,
     runSemanticAudit,
     runBatchAudit,

@@ -8,9 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
-	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -42,7 +40,7 @@ func main() {
 
 	// Skip single-instance wake when running isolated test/override instances.
 	if !*noWakeFlag && !*noOpenFlag && *dataDirFlag == "" && *portFlag == 18765 && !*sandboxFlag {
-		if desktop.TryWakeExistingInstance(startPort, maxPort, openBrowser) {
+		if desktop.TryWakeExistingInstance(startPort, maxPort, desktop.OpenBrowser) {
 			return
 		}
 	}
@@ -105,6 +103,15 @@ func main() {
 			OnConnected: func(ctx context.Context, client *riotclient.Client) {
 				if client == nil {
 					return
+				}
+				if auth := client.Auth(); auth != nil {
+					if rootDir := auth.RootInstallDir(); rootDir != "" {
+						p := st.GetPreferences()
+						_ = director.DetectGameCfgWithCustom(p.GameCfgPath, rootDir)
+						if srv != nil {
+							srv.SetDetectedInstallDir(rootDir)
+						}
+					}
 				}
 				syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 				_, _, _ = gamedata.SyncFromLCU(syncCtx, client.FetchLCUJSON)
@@ -198,12 +205,18 @@ func main() {
 	}
 
 	stopTray := desktop.StartTray(url, func() {
-		openBrowser(url)
-	}, triggerShutdown)
+		desktop.OpenBrowser(url)
+	}, triggerShutdown, func() {
+		if srv != nil && !*sandboxFlag {
+			go func() {
+				_ = srv.SyncNow(appCtx)
+			}()
+		}
+	})
 	defer stopTray()
 
 	if !*noOpenFlag && st.GetPreferences().OpenBrowserOnLaunch {
-		go openBrowser(url)
+		go desktop.OpenBrowser(url)
 	}
 
 	stopCh := make(chan os.Signal, 1)
@@ -240,17 +253,4 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(ctx)
-}
-
-func openBrowser(url string) {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", url)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	default:
-		cmd = exec.Command("xdg-open", url)
-	}
-	_ = cmd.Start()
 }

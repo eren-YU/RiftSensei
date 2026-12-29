@@ -11,6 +11,7 @@ import {
   Command,
   HelpCircle,
   PanelLeftClose,
+  Radar,
   RefreshCw,
   Search,
   Settings,
@@ -33,6 +34,7 @@ export interface MatchRailProps {
   onToggleRail: () => void;
   onOpenCmd: (tab?: 'ask' | 'rules') => void;
   onOpenSettings: () => void;
+  onOpenScout?: () => void;
   onOpenShortcuts?: () => void;
   onImportMatch: (jsonText: string) => void | Promise<void>;
   onImportFile?: (file: File) => void | Promise<void>;
@@ -143,6 +145,7 @@ export function MatchRail({
   onToggleRail,
   onOpenCmd,
   onOpenSettings,
+  onOpenScout,
   onOpenShortcuts,
   onImportMatch,
   onImportFile,
@@ -939,6 +942,48 @@ export function MatchRail({
             onChange={handleFileChange}
             style={{ display: 'none' }}
           />
+
+          {onOpenScout ? (
+            <button
+              type="button"
+              onClick={onOpenScout}
+              title="同大区召唤师侦察 (S)"
+              onMouseEnter={() => setHoveredAction('scout')}
+              onMouseLeave={() => setHoveredAction(null)}
+              style={{
+                height: 30,
+                padding: '0 8px',
+                borderRadius: 6,
+                border: 'none',
+                background:
+                  hoveredAction === 'scout'
+                    ? 'rgba(255, 255, 255, 0.055)'
+                    : 'transparent',
+                color: hoveredAction === 'scout' ? '#FAFAFA' : '#A1A1AA',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: 12,
+                cursor: 'pointer',
+                transition: 'background 120ms ease, color 120ms ease',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <Radar size={13.5} strokeWidth={1.5} />
+                <span>侦察</span>
+              </span>
+              <kbd
+                style={{
+                  fontFamily: MONO_FONT,
+                  fontSize: 10,
+                  color: '#52525B',
+                  letterSpacing: '0.02em',
+                }}
+              >
+                S
+              </kbd>
+            </button>
+          ) : null}
 
           <button
             type="button"

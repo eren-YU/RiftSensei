@@ -4,6 +4,7 @@ import type {
   ChatRequest,
   ChatStreamEvent,
   ClientAction,
+  DeliberatePracticeBrief,
   DirectorCommand,
   DirectorResponse,
   EvolutionDeathPoint,
@@ -2226,6 +2227,83 @@ function lookupUnspentBeforeDeath(
   return maxUnspent;
 }
 
+function buildDeliberatePracticeBrief(
+  summary: Omit<EvolutionSummary, 'practiceBrief'>,
+): DeliberatePracticeBrief {
+  const threshold = summary.unspentGoldThreshold > 0 ? summary.unspentGoldThreshold : 1200;
+  const totalDeaths = summary.deaths.length;
+
+  // 1) High-unspent-gold death ratio >= 30%
+  if (totalDeaths > 0) {
+    let highGoldDeaths = 0;
+    for (const d of summary.deaths) {
+      if (d.unspentGold >= threshold) {
+        highGoldDeaths += 1;
+      }
+    }
+    const ratioPct = Math.round((highGoldDeaths * 100) / totalDeaths);
+    if (highGoldDeaths * 100 >= totalDeaths * 30) {
+      return {
+        headlineCn: '巢虫/团战前带金暴毙频发',
+        actionCn: `未花金币 ≥ ${threshold}g 时，先回城消费再进河道接团`,
+        evidenceCn: `近 ${summary.totalMatches} 场共 ${totalDeaths} 次阵亡，其中 ${highGoldDeaths} 次带金阵亡（${ratioPct}%）`,
+        focusScope: '全局',
+        severity: 'high',
+      };
+    }
+  }
+
+  // 2) Top violated tactical rule
+  const topViolated = summary.ruleStats.find((r) => r.failCount >= 1);
+  if (topViolated) {
+    return {
+      headlineCn: `重点纠偏：${truncateRunes(topViolated.title, 14)}`,
+      actionCn: `下局严格执行信条「${topViolated.title}」，关键节点前自检一次`,
+      evidenceCn: `近 ${topViolated.evaluatedCount} 次审片违纪 ${topViolated.failCount} 次（违纪率 ${topViolated.violationRatePct}%）`,
+      focusScope: topViolated.scope || '全局',
+      severity: topViolated.violationRatePct >= 50 ? 'high' : 'medium',
+    };
+  }
+
+  // 3) Peak death phase (0-14m vs 14m+)
+  if (totalDeaths > 0) {
+    let earlyDeaths = 0;
+    for (const d of summary.deaths) {
+      if (d.timestampSec <= 840) {
+        earlyDeaths += 1;
+      }
+    }
+    const lateDeaths = totalDeaths - earlyDeaths;
+    if (earlyDeaths >= lateDeaths) {
+      const earlyPct = Math.round((earlyDeaths * 100) / totalDeaths);
+      return {
+        headlineCn: '对线期 0-14m 阵亡偏集中',
+        actionCn: '无己方打野或河道视野时压线不过河道中线，稳保 14m 经济',
+        evidenceCn: `近 ${totalDeaths} 次阵亡中有 ${earlyDeaths} 次发生在 0-14m（${earlyPct}%）`,
+        focusScope: '对线期',
+        severity: 'medium',
+      };
+    }
+    const latePct = Math.round((lateDeaths * 100) / totalDeaths);
+    return {
+      headlineCn: '中后期 14m+ 掉点占比偏高',
+      actionCn: '资源刷新前 45s 提前与队友抱团落位，杜绝单人脸探草丛',
+      evidenceCn: `近 ${totalDeaths} 次阵亡中有 ${lateDeaths} 次发生在 14m+（${latePct}%）`,
+      focusScope: '中后期',
+      severity: 'medium',
+    };
+  }
+
+  // 4) Calm mastery reinforcement
+  return {
+    headlineCn: '整体纪律稳健，保持当前节奏',
+    actionCn: '继续保持回城消费与视野先行的习惯，冲击更高胜率',
+    evidenceCn: `已分析 ${summary.totalMatches} 场对局，暂未出现集中失误信号`,
+    focusScope: '全局',
+    severity: 'calm',
+  };
+}
+
 export function buildClientEvolutionSummary(
   matches: MatchDetail[],
   rules: TacticalRule[],
@@ -2427,7 +2505,7 @@ export function buildClientEvolutionSummary(
     return b.evaluatedCount - a.evaluatedCount;
   });
 
-  return {
+  const summary: Omit<EvolutionSummary, 'practiceBrief'> = {
     sourceMode: 'sandbox',
     totalMatches: sortedNewestFirst.length,
     hydratedMatches,
@@ -2437,5 +2515,10 @@ export function buildClientEvolutionSummary(
     deaths,
     trends,
     ruleStats,
+  };
+
+  return {
+    ...summary,
+    practiceBrief: buildDeliberatePracticeBrief(summary),
   };
 }

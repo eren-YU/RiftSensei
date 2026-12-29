@@ -19,7 +19,7 @@ import type {
   RuleAuditMark,
 } from '../types/contracts';
 import type { PivotRank, PlaybackSpeed } from '../state/useStudioStore';
-import { formatClock } from '../utils/interp';
+import { ensurePivotCounterfactual, formatClock, interpolateSample } from '../utils/interp';
 
 export interface FinalCutTimelineProps {
   detail: MatchDetail | null;
@@ -288,6 +288,46 @@ export function FinalCutTimeline({
       .sort((a, b) => a.rank - b.rank)
       .slice(0, 3);
   }, [detail?.pivots]);
+
+  const activePivot = useMemo<PivotPoint | null>(() => {
+    if (!detail || selectedPivotRank === null) return null;
+    return sortedPivots.find((p) => p.rank === selectedPivotRank) ?? null;
+  }, [detail, selectedPivotRank, sortedPivots]);
+
+  const counterfactualData = useMemo(() => {
+    if (!detail || !hasMatch || !activePivot) return null;
+    const branch = ensurePivotCounterfactual(detail, activePivot);
+    if (!branch.samples || branch.samples.length === 0) return null;
+
+    const lineParts: string[] = [];
+    for (let i = 0; i < branch.samples.length; i += 1) {
+      const s = branch.samples[i];
+      const wp = clamp(s.wpPct, 0, 100);
+      const x = secToPx(s.timestampSec);
+      const y = WP_BOT_Y - (wp / 100) * (WP_BOT_Y - WP_TOP_Y);
+      lineParts.push(`${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`);
+    }
+    const linePath = lineParts.join(' ');
+    const actualRevParts = [...branch.samples]
+      .reverse()
+      .map((s) => {
+        const st = interpolateSample(detail, s.timestampSec);
+        const wp = clamp(st.wpPct, 0, 100);
+        const x = secToPx(s.timestampSec);
+        const y = WP_BOT_Y - (wp / 100) * (WP_BOT_Y - WP_TOP_Y);
+        return `L${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(' ');
+    const bandPath = actualRevParts ? `${linePath} ${actualRevParts} Z` : '';
+
+    return {
+      branch,
+      linePath,
+      bandPath,
+      signedGold: `${branch.goldSwing60s >= 0 ? '+' : ''}${Math.round(branch.goldSwing60s)}`,
+      signedWp: `${branch.recoveredWp >= 0 ? '+' : ''}${branch.recoveredWp.toFixed(1)}`,
+    };
+  }, [detail, hasMatch, activePivot, secToPx]);
 
   const auditMarks = useMemo(() => {
     if (!detail?.auditMarks) return [] as RuleAuditMark[];
@@ -752,8 +792,40 @@ export function FinalCutTimeline({
           </div>
         </div>
 
-        {/* Right: 1/2/3 pivot jumpers, Tab HUD toggle, R semantic audit */}
+        {/* Right: counterfactual pill, 1/2/3 pivot jumpers, Tab HUD toggle, R semantic audit */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {counterfactualData && (
+            <span
+              className="mono"
+              title={`${counterfactualData.branch.titleCn} · ${counterfactualData.branch.summaryCn}`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                height: 21,
+                padding: '0 7px',
+                borderRadius: 9999,
+                fontSize: 10.5,
+                fontWeight: 500,
+                background: 'rgba(16, 185, 129, 0.08)',
+                border: '1px solid rgba(16, 185, 129, 0.24)',
+                color: '#d4d4d8',
+                whiteSpace: 'nowrap',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              <span style={{ color: '#a1a1aa' }}>推演 60s:</span>
+              <span
+                style={{
+                  color: counterfactualData.branch.recoveredWp >= 0 ? '#10B981' : '#a1a1aa',
+                  fontWeight: 600,
+                }}
+              >
+                {counterfactualData.signedGold}g · {counterfactualData.signedWp}%
+              </span>
+            </span>
+          )}
+
           {sortedPivots.length > 0 && (
             <div
               role="group"
@@ -1034,6 +1106,27 @@ export function FinalCutTimeline({
                 clipPath={`url(#${clipBelowId})`}
               />
             </>
+          )}
+
+          {/* Counterfactual emerald dashed WP curve over [t-10s..t+90s] */}
+          {counterfactualData && (
+            <g>
+              {counterfactualData.bandPath && (
+                <path
+                  d={counterfactualData.bandPath}
+                  fill="rgba(16, 185, 129, 0.14)"
+                />
+              )}
+              <path
+                d={counterfactualData.linePath}
+                fill="none"
+                stroke="#10B981"
+                strokeWidth={1.6}
+                strokeDasharray="4 3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </g>
           )}
 
           {/* Subtle elapsed highlight along baseline */}

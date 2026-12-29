@@ -7,6 +7,7 @@ import { FinalCutTimeline } from './components/FinalCutTimeline';
 import { MatchRail } from './components/MatchRail';
 import { OnboardingHintPill, ShortcutHelpModal } from './components/ShortcutHelpModal';
 import { SpatialRiftStage } from './components/SpatialRiftStage';
+import { SummonerScoutModal } from './components/SummonerScoutModal';
 import { TabScoreboardOverlay } from './components/TabScoreboardOverlay';
 import { useStudioStore } from './state/useStudioStore';
 
@@ -26,6 +27,9 @@ export default function App(): ReactElement {
     togglePlay,
     toggleTabHud,
     toggleTerrainMode,
+    toggleFogOfWar,
+    openScout,
+    setScoutOpen,
     toggleRail,
     jumpToPivot,
     setFocusParticipantId,
@@ -140,6 +144,13 @@ export default function App(): ReactElement {
         case 'toggle_terrain':
           toggleTerrainMode();
           break;
+        case 'toggle_fog':
+          setStudioView('stage');
+          toggleFogOfWar();
+          break;
+        case 'open_scout':
+          openScout('');
+          break;
         case 'toggle_rail':
           toggleRail();
           break;
@@ -167,11 +178,13 @@ export default function App(): ReactElement {
     [
       inspectCurrentFrameWithAI,
       jumpToPivot,
+      openScout,
       runSemanticAudit,
       seekDirector,
       setCmdOpen,
       setSettingsOpen,
       setStudioView,
+      toggleFogOfWar,
       togglePlay,
       toggleRail,
       toggleStudioView,
@@ -263,6 +276,7 @@ export default function App(): ReactElement {
         onToggleRail={store.toggleRail}
         onOpenCmd={store.openCmd}
         onOpenSettings={handleOpenSettings}
+        onOpenScout={() => openScout('')}
         onOpenShortcuts={handleOpenShortcuts}
         onImportMatch={handleImportMatch}
         onImportFile={handleImportFile}
@@ -283,6 +297,7 @@ export default function App(): ReactElement {
           onJumpToMoment={handleJumpToMoment}
           onSelectMatch={handleSelectMatch}
           onBatchAudit={handleBatchAudit}
+          onSavePracticeRule={(r) => store.saveRule({ ...r, enabled: true })}
           onOpenSettings={handleOpenSettings}
         />
       ) : (
@@ -406,6 +421,10 @@ export default function App(): ReactElement {
                 railOpen={store.railOpen}
                 terrainMode={store.terrainMode}
                 onToggleTerrainMode={store.toggleTerrainMode}
+                fogOfWar={store.fogOfWar}
+                onToggleFogOfWar={store.toggleFogOfWar}
+                matchupPartnerId={store.matchupPartnerId}
+                onSelectMatchupPartner={store.setMatchupPartnerId}
                 frameAnalysis={store.frameAnalysis}
                 frameAnalyzing={store.frameAnalyzing}
                 frameError={store.frameError}
@@ -553,6 +572,20 @@ export default function App(): ReactElement {
         focusParticipantId={store.focusParticipantId}
         unspentGoldThreshold={store.preferences.unspentGoldAlert}
         onSelectParticipant={handleSelectParticipant}
+        onScoutSummoner={(name) => {
+          store.setTabHudOpen(false);
+          openScout(name);
+        }}
+      />
+
+      <SummonerScoutModal
+        open={store.scoutOpen}
+        initialQuery={store.scoutInitialQuery}
+        lcuConnected={Boolean(store.status?.lcuConnected)}
+        isStaticDemo={store.isStaticDemo}
+        onClose={() => setScoutOpen(false)}
+        onSearchSummoner={store.searchSummoner}
+        onLoadScoutMatch={store.loadScoutMatch}
       />
 
       <CommandBrainModal

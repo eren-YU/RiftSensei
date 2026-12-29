@@ -20,11 +20,13 @@ The static demo now supports **direct-browser BYOK**: keys are persisted locally
 
 ## Capabilities
 
-### Graphite Rift Stage & Event-Anchored Trajectories
+### Graphite Rift Stage, Pure-Blind Fog of War & Counterfactuals
 
 - 10s backend samples interpolated smoothly at 60fps across all 10 champions, rendered on an authentic dark-graphite Summoner's Rift terrain with event-anchored movement trajectories.
 - Logistic win-probability curve (`wpPct`) automatically isolates the Top-3 turning points (`>= 60s` spacing) with emerald dashed `optimal` vs crimson solid `actual` telestration vectors. Dark under-stroke halos keep arrows legible over crowded fights, and pit micro-labels auto-fade under contention.
-- Hold `Tab` at any second to inspect the reconstructed 5v5 scoreboard: KDA, gold delta, unspent gold leaks, and prioritized 6-slot inventories.
+- **Minimal Counterfactual What-If (`PivotPoint.counterfactual`)**: zero-slider dual WP curves (`actual` vs `optimal stop-loss`) over `[t-10s..t+90s]` rendered as an emerald dashed overlay on `FinalCutTimeline` with a `60s` gold/WP swing summary.
+- **Pure-Blind First-Person Fog of War (`V`)**: strict 2-state toggle (`all-vision ↔ pure-blind`) driven by allied champions, standing turrets, base fountain, and live ward lifecycles (`WARD_PLACED` + `WARD_KILL` truncation), completely hiding out-of-vision enemies with crisp `last seen · Xs ago` markers.
+- **Dual-mode `Tab` HUD & Matchup Micro-Chart**: hold `Tab` to toggle `实时快照` (summoner spells, keystone rune, 6 core items + 7th trinket slot) and `伤转与视野` (damage dealt / share %, damage-to-gold conversion %, damage taken, vision score). A collapsible 2-hero Matchup Micro-Chart compares live `Δgold`, `Δlevel`, `ΔCS`, and full-match gold lead curve.
 
 ![RiftSensei spatial stage](docs/assets/studio-stage.png)
 
@@ -40,12 +42,15 @@ The static demo now supports **direct-browser BYOK**: keys are persisted locally
 
 - Press `Enter` to seek the official local Replay API (`https://127.0.0.1:2999/replay/*`) with a `5s` pre-roll, `0.5×` slow motion, and isometric camera offset centered on the selected pivot.
 - **Live Follow** keeps the 2D spatial canvas synchronized with the active `.rofl` replay clock.
-- **5-tab Settings Center** (`⌘,` / `Ctrl+,`): covers stage/director defaults, client paths and bidirectional `EnableReplayApi=1/0` toggle (with `.bak` backup), AI preferences with optional `autoPostGameAudit` (default off) / `mainRole` / `coachNote` prompt injection / one-click API key clear, storage stats/cleanup & rules JSON import/export, plus `openBrowserOnLaunch` and zero-CGO Win32 silent tray auto-start.
+- **Windows Zero-Console Engine & Tray Polish**: `CreateToolhelp32Snapshot` process discovery (zero `OpenProcess`, zero PowerShell polling when League is closed, PID-cached single CIM read, mandatory `CREATE_NO_WINDOW` / `HideWindow: true`), native Win32 `ShellExecuteW` browser launch (no `rundll32.exe` subprocess), auto-derived WeGame root path (`game.cfg` & `Replays`), single left-click tray wake, and `立即同步最新战绩` tray menu item.
+- **5-tab Settings Center** (`⌘,` / `Ctrl+,`): covers stage/director defaults, client paths and bidirectional `EnableReplayApi=1/0` toggle (with `.bak` backup), AI preferences with optional `autoPostGameAudit` (default off) / `mainRole` / `coachNote` prompt injection / one-click API key clear, storage stats/cleanup & rules JSON import/export, `openBrowserOnLaunch`, zero-CGO Win32 silent tray auto-start, and a **manual 1-click `检查新版本` button** (queries GitHub Releases API only when clicked—zero auto-updater ping). Frontend bundles are code-split via Vite `manualChunks` (`vendor-react`, `vendor-icons`, `byok-engine`).
 
-### Multi-Match Evolution Profile (`G`)
+### Multi-Match Evolution Profile (`G`) & Summoner Scout (`S`)
 
 - Press `G` to toggle the Multi-Match Evolution Profile (`GET /api/evolution`), aggregating spatial **death heatmaps**, **high-unspent-gold leak deaths**, chronological **`GD@14` trends**, the **rule violation leaderboard**, and confirmed batch backfill auditing.
+- Pinned at the top-right is a **zero-token static Deliberate Practice card** (`practiceBrief`) with 1-click save to Tactical Rules (zero popups or tray notifications).
 - Click any heatmap death point, trend node, or rule violation to jump straight into the corresponding match and timestamp.
+- **Independent Read-Only Summoner Scout (`S`)**: queries same-shard players via `/api/scout/summoner` and `/api/scout/matches/{matchId}` and loads games temporarily on stage without ever polluting your personal archive or `G` Evolution stats.
 
 ### Universal Streaming BYOK Coaching
 
@@ -101,7 +106,9 @@ Get-FileHash .\riftsensei-windows-amd64.exe -Algorithm SHA256
 | `1` / `2` / `3` | Snap to Top-3 pivot and overlay telestration vectors |
 | `←` / `→` | Step `-5s` / `+5s` (hold `Shift` for `±15s`) |
 | `Enter` | Seek official 3D Replay Director (`5s` pre-roll, `0.5×` speed) |
-| `Tab` | Hold to inspect reconstructed 5v5 scoreboard, items, and unspent gold |
+| `Tab` | Hold for dual-mode 5v5 HUD (`实时快照` spells/runes/7th trinket \| `伤转与视野` combat & vision) |
+| `V` | Toggle pure-blind first-person Fog of War (`all-vision ↔ pure-blind`) |
+| `S` | Open independent read-only Summoner Scout modal |
 | `F` | Trigger on-stage streaming `AI 解帧` frame analysis |
 | `M` | Toggle terrain texture vs minimal wireframe map |
 | `R` | Run pure semantic BYOK rule audit |

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   ArrowLeft,
+  BookmarkPlus,
+  Check,
   ChevronRight,
   Loader2,
   PanelLeftOpen,
@@ -31,6 +33,11 @@ export interface EvolutionStageViewProps {
   onSelectMatch: (matchId: string) => void;
   onBatchAudit: (matchIds: string[]) => void;
   onOpenSettings: () => void;
+  onSavePracticeRule?: (rule: {
+    title: string;
+    content: string;
+    scope: string;
+  }) => Promise<unknown> | void;
 }
 
 type PhaseFilter = 'all' | 'early' | 'late';
@@ -905,12 +912,15 @@ export function EvolutionStageView({
   onSelectMatch,
   onBatchAudit,
   onOpenSettings,
+  onSavePracticeRule,
 }: EvolutionStageViewProps) {
   const [phaseFilter, setPhaseFilter] = useState<PhaseFilter>('all');
   const [sideFilter, setSideFilter] = useState<SideFilter>('all');
   const [champFilter, setChampFilter] = useState<string>('all');
   const [confirmBatch, setConfirmBatch] = useState(false);
   const [showByokHint, setShowByokHint] = useState(false);
+  const [savingPracticeRule, setSavingPracticeRule] = useState(false);
+  const [savedBriefKey, setSavedBriefKey] = useState<string | null>(null);
 
   const unauditedMatchIds = evolution?.unauditedMatchIds ?? [];
   const batchTargets = unauditedMatchIds.slice(0, BATCH_AUDIT_CAP);
@@ -1000,6 +1010,39 @@ export function EvolutionStageView({
     setConfirmBatch(false);
     if (batchTargets.length > 0) {
       onBatchAudit(batchTargets);
+    }
+  };
+
+  const practiceBrief = evolution?.practiceBrief ?? null;
+  const practiceBriefKey = practiceBrief
+    ? `${practiceBrief.headlineCn}|${practiceBrief.actionCn}|${practiceBrief.focusScope}`
+    : '';
+  const isPracticeRuleSaved = Boolean(practiceBriefKey) && savedBriefKey === practiceBriefKey;
+  const practiceAccentColor =
+    practiceBrief?.severity === 'high'
+      ? '#F59E0B'
+      : practiceBrief?.severity === 'medium'
+        ? '#A1A1AA'
+        : '#10B981';
+
+  const handleSavePracticeRule = async () => {
+    if (!practiceBrief || !onSavePracticeRule || savingPracticeRule || isPracticeRuleSaved) {
+      return;
+    }
+    setSavingPracticeRule(true);
+    try {
+      const res = await onSavePracticeRule({
+        title: practiceBrief.headlineCn,
+        content: practiceBrief.actionCn,
+        scope: practiceBrief.focusScope,
+      });
+      if (res !== false && res !== null) {
+        setSavedBriefKey(practiceBriefKey);
+      }
+    } catch {
+      // Keep button actionable without popup interruption
+    } finally {
+      setSavingPracticeRule(false);
     }
   };
 
@@ -1220,7 +1263,7 @@ export function EvolutionStageView({
             onJumpToMoment={onJumpToMoment}
           />
 
-          {/* Right column: Metrics, GD@14 Sparkline & Rule Violations */}
+          {/* Right column: Practice Brief, Metrics, GD@14 Sparkline & Rule Violations */}
           <aside
             className="rs-scroll"
             style={{
@@ -1233,6 +1276,114 @@ export function EvolutionStageView({
               minHeight: 0,
             }}
           >
+            {/* Static Deliberate Practice Brief Card */}
+            {practiceBrief && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  padding: '11px 12px',
+                  borderRadius: 'var(--radius-lg)',
+                  border: '1px solid var(--hairline)',
+                  borderLeft: `2.5px solid ${practiceAccentColor}`,
+                  background: '#121216',
+                  flexShrink: 0,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 560,
+                      letterSpacing: '0.02em',
+                      color:
+                        practiceBrief.severity === 'high'
+                          ? '#F59E0B'
+                          : practiceBrief.severity === 'calm'
+                            ? '#10B981'
+                            : 'var(--text-secondary)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    下局唯一课题 · {practiceBrief.focusScope || '全局'}
+                  </span>
+
+                  <button
+                    type="button"
+                    className="btn-hairline"
+                    disabled={!onSavePracticeRule || savingPracticeRule || isPracticeRuleSaved}
+                    onClick={() => void handleSavePracticeRule()}
+                    style={{
+                      height: 22,
+                      padding: '0 7px',
+                      gap: 4,
+                      fontSize: 10.5,
+                      flexShrink: 0,
+                      color: isPracticeRuleSaved ? 'var(--accent-emerald)' : 'var(--text-primary)',
+                      borderColor: isPracticeRuleSaved
+                        ? 'rgba(16, 185, 129, 0.34)'
+                        : 'var(--hairline-strong)',
+                      background: isPracticeRuleSaved
+                        ? 'rgba(16, 185, 129, 0.1)'
+                        : 'rgba(255, 255, 255, 0.04)',
+                    }}
+                  >
+                    {savingPracticeRule ? (
+                      <Loader2 size={11} strokeWidth={1.5} className="rs-spin" />
+                    ) : isPracticeRuleSaved ? (
+                      <Check size={11} strokeWidth={1.75} />
+                    ) : (
+                      <BookmarkPlus size={11} strokeWidth={1.5} />
+                    )}
+                    <span>{isPracticeRuleSaved ? '已存入' : '存入信条'}</span>
+                  </button>
+                </div>
+
+                <div
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 620,
+                    color: 'var(--text-primary)',
+                    lineHeight: 1.35,
+                    letterSpacing: '-0.01em',
+                  }}
+                >
+                  {practiceBrief.headlineCn}
+                </div>
+
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: 'var(--text-secondary)',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {practiceBrief.actionCn}
+                </div>
+
+                <div
+                  className="tabular-nums"
+                  style={{
+                    fontSize: 10.5,
+                    color: 'var(--text-muted)',
+                    lineHeight: 1.35,
+                  }}
+                >
+                  {practiceBrief.evidenceCn}
+                </div>
+              </div>
+            )}
+
             {/* Card 1: 核心体征与 14m 经济差 */}
             <div
               style={{

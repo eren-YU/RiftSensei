@@ -66,31 +66,53 @@ type rawParticipantIdentity struct {
 }
 
 type rawParticipant struct {
-	ParticipantID      int    `json:"participantId"`
-	TeamID             int    `json:"teamId"`
-	PUUID              string `json:"puuid"`
-	SummonerName       string `json:"summonerName"`
-	RiotIDGameName     string `json:"riotIdGameName"`
-	RiotIDTagline      string `json:"riotIdTagline"`
-	ChampionID         int    `json:"championId"`
-	ChampionName       string `json:"championName"`
-	TeamPosition       string `json:"teamPosition"`
-	IndividualPosition string `json:"individualPosition"`
-	Lane               string `json:"lane"`
-	Win                bool   `json:"win"`
-	Kills              int    `json:"kills"`
-	Deaths             int    `json:"deaths"`
-	Assists            int    `json:"assists"`
-	GoldEarned         int    `json:"goldEarned"`
-	Timeline           *struct {
+	ParticipantID               int    `json:"participantId"`
+	TeamID                      int    `json:"teamId"`
+	PUUID                       string `json:"puuid"`
+	SummonerName                string `json:"summonerName"`
+	RiotIDGameName              string `json:"riotIdGameName"`
+	RiotIDTagline               string `json:"riotIdTagline"`
+	ChampionID                  int    `json:"championId"`
+	ChampionName                string `json:"championName"`
+	TeamPosition                string `json:"teamPosition"`
+	IndividualPosition          string `json:"individualPosition"`
+	Lane                        string `json:"lane"`
+	Win                         bool   `json:"win"`
+	Kills                       int    `json:"kills"`
+	Deaths                      int    `json:"deaths"`
+	Assists                     int    `json:"assists"`
+	GoldEarned                  int    `json:"goldEarned"`
+	Spell1ID                    int    `json:"spell1Id"`
+	Summoner1ID                 int    `json:"summoner1Id"`
+	Spell2ID                    int    `json:"spell2Id"`
+	Summoner2ID                 int    `json:"summoner2Id"`
+	Item6                       int    `json:"item6"`
+	TotalDamageDealtToChampions int    `json:"totalDamageDealtToChampions"`
+	TotalDamageTaken            int    `json:"totalDamageTaken"`
+	VisionScore                 int    `json:"visionScore"`
+	Perks                       *struct {
+		Styles []struct {
+			Description string `json:"description"`
+			Selections  []struct {
+				Perk int `json:"perk"`
+			} `json:"selections"`
+		} `json:"styles"`
+	} `json:"perks"`
+	Timeline *struct {
 		Lane string `json:"lane"`
 		Role string `json:"role"`
 	} `json:"timeline"`
 	Stats *struct {
-		Win     bool `json:"win"`
-		Kills   int  `json:"kills"`
-		Deaths  int  `json:"deaths"`
-		Assists int  `json:"assists"`
+		Win                         bool `json:"win"`
+		Kills                       int  `json:"kills"`
+		Deaths                      int  `json:"deaths"`
+		Assists                     int  `json:"assists"`
+		Perk0                       int  `json:"perk0"`
+		Item6                       int  `json:"item6"`
+		TotalDamageDealtToChampions int  `json:"totalDamageDealtToChampions"`
+		TotalDamageTaken            int  `json:"totalDamageTaken"`
+		VisionScore                 int  `json:"visionScore"`
+		GoldEarned                  int  `json:"goldEarned"`
 	} `json:"stats"`
 }
 
@@ -264,9 +286,10 @@ func NormalizeSGPOrLCU(gameRaw, timelineRaw json.RawMessage, focalPuuid string, 
 	var events []contracts.MatchEvent
 	var deathIntervals map[int][]deathSpan
 	var itemEventsByID map[int][]contracts.ItemEvent
+	var wardKills []wardKillRecord
 
 	if tl != nil && len(tl.Frames) > 0 {
-		events, deathIntervals, itemEventsByID = extractTimelineEvents(tl, sideByID, participants)
+		events, deathIntervals, itemEventsByID, wardKills = extractTimelineEvents(tl, sideByID, participants, durationSec)
 		for pid, items := range itemEventsByID {
 			if idx, ok := partIdxByID[pid]; ok {
 				participants[idx].ItemEvents = items
@@ -280,8 +303,12 @@ func NormalizeSGPOrLCU(gameRaw, timelineRaw json.RawMessage, focalPuuid string, 
 	var samples []contracts.TimelineSample
 	if tl != nil && len(tl.Frames) > 0 {
 		samples = interpolateTimelineSamples(tl.Frames, durationSec, participants, sideByID, events, deathIntervals)
+		snapZeroCoordWards(events, samples)
 	} else {
 		samples = []contracts.TimelineSample{}
+	}
+	if len(wardKills) > 0 {
+		applyWardKills(events, wardKills)
 	}
 
 	focalIdx := findFocalParticipantIdx(participants)
@@ -442,31 +469,131 @@ func buildParticipantInfos(game *rawGame, focalPuuid string) []contracts.Partici
 			kills, deaths, assists = rp.Stats.Kills, rp.Stats.Deaths, rp.Stats.Assists
 		}
 
+		spell1 := firstPosInt(rp.Summoner1ID, rp.Spell1ID)
+		spell2 := firstPosInt(rp.Summoner2ID, rp.Spell2ID)
+		spell1Name, _ := gamedata.LookupSummonerSpell(spell1)
+		spell2Name, _ := gamedata.LookupSummonerSpell(spell2)
+
+		keystone := extractKeystoneID(rp)
+		keystoneName := gamedata.LookupKeystone(keystone)
+
+		trinket := rp.Item6
+		if trinket == 0 && rp.Stats != nil {
+			trinket = rp.Stats.Item6
+		}
+		trinketName := gamedata.LookupTrinket(trinket)
+
+		dmgDealt := rp.TotalDamageDealtToChampions
+		if dmgDealt == 0 && rp.Stats != nil {
+			dmgDealt = rp.Stats.TotalDamageDealtToChampions
+		}
+		dmgTaken := rp.TotalDamageTaken
+		if dmgTaken == 0 && rp.Stats != nil {
+			dmgTaken = rp.Stats.TotalDamageTaken
+		}
+		vision := rp.VisionScore
+		if vision == 0 && rp.Stats != nil {
+			vision = rp.Stats.VisionScore
+		}
+		finalGold := rp.GoldEarned
+		if finalGold == 0 && rp.Stats != nil {
+			finalGold = rp.Stats.GoldEarned
+		}
+
 		isFocal := focalLower != "" && strings.ToLower(strings.TrimSpace(puuid)) == focalLower
 		if isFocal {
 			hasFocal = true
 		}
 
 		out = append(out, contracts.ParticipantInfo{
-			ParticipantId: pid,
-			Side:          side,
-			Role:          role,
-			SummonerName:  name,
-			ChampionKey:   champKey,
-			ChampionCn:    champCn,
-			ChampionId:    rp.ChampionID,
-			IsFocal:       isFocal,
-			FinalKills:    kills,
-			FinalDeaths:   deaths,
-			FinalAssists:  assists,
-			ItemEvents:    []contracts.ItemEvent{},
+			ParticipantId:  pid,
+			Side:           side,
+			Role:           role,
+			SummonerName:   name,
+			ChampionKey:    champKey,
+			ChampionCn:     champCn,
+			ChampionId:     rp.ChampionID,
+			IsFocal:        isFocal,
+			FinalKills:     kills,
+			FinalDeaths:    deaths,
+			FinalAssists:   assists,
+			ItemEvents:     []contracts.ItemEvent{},
+			Spell1Id:       spell1,
+			Spell2Id:       spell2,
+			Spell1NameCn:   spell1Name,
+			Spell2NameCn:   spell2Name,
+			KeystoneId:     keystone,
+			KeystoneNameCn: keystoneName,
+			TrinketItemId:  trinket,
+			TrinketNameCn:  trinketName,
+			DamageDealt:    dmgDealt,
+			DamageTaken:    dmgTaken,
+			VisionScore:    vision,
+			FinalGold:      finalGold,
 		})
 	}
+
+	populateCombatRatios(out)
 
 	if !hasFocal && len(out) > 0 {
 		out[0].IsFocal = true
 	}
 	return out
+}
+
+func extractKeystoneID(rp rawParticipant) int {
+	if rp.Perks != nil {
+		for _, st := range rp.Perks.Styles {
+			if strings.EqualFold(st.Description, "primaryStyle") && len(st.Selections) > 0 && st.Selections[0].Perk > 0 {
+				return st.Selections[0].Perk
+			}
+		}
+		for _, st := range rp.Perks.Styles {
+			if len(st.Selections) > 0 && st.Selections[0].Perk > 0 {
+				return st.Selections[0].Perk
+			}
+		}
+	}
+	if rp.Stats != nil && rp.Stats.Perk0 > 0 {
+		return rp.Stats.Perk0
+	}
+	return 0
+}
+
+func populateCombatRatios(participants []contracts.ParticipantInfo) {
+	var blueDmg, redDmg int
+	for _, p := range participants {
+		if p.Side == "blue" {
+			blueDmg += p.DamageDealt
+		} else if p.Side == "red" {
+			redDmg += p.DamageDealt
+		}
+	}
+	for i := range participants {
+		teamDmg := blueDmg
+		if participants[i].Side == "red" {
+			teamDmg = redDmg
+		}
+		if teamDmg > 0 && participants[i].DamageDealt > 0 {
+			participants[i].DamageSharePct = math.Round(float64(participants[i].DamageDealt)/float64(teamDmg)*1000.0) / 10.0
+		}
+		if participants[i].DamageDealt > 0 {
+			denom := participants[i].FinalGold
+			if denom < 1 {
+				denom = 1
+			}
+			participants[i].DamagePerGoldPct = math.Round(float64(participants[i].DamageDealt)/float64(denom)*1000.0) / 10.0
+		}
+	}
+}
+
+func firstPosInt(vals ...int) int {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
 }
 
 func resolveChampion(champID int, rawName string) (key, cn string) {
@@ -528,14 +655,37 @@ func normalizeRole(teamPos, indivPos, lane string, tl *struct {
 	return "MIDDLE"
 }
 
-func extractTimelineEvents(tl *rawTimeline, sideByID map[int]string, participants []contracts.ParticipantInfo) (
+type wardKillRecord struct {
+	tsSec      int
+	killerSide string
+	wardType   string // normalized, or "" if unknown
+	x          float64
+	y          float64
+}
+
+func normalizeWardType(raw string) (wardType, label string, visionRadius float64) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "CONTROL_WARD", "VISION_WARD":
+		return "CONTROL_WARD", "真眼", 900
+	case "BLUE_TRINKET":
+		return "BLUE_TRINKET", "远见守卫", 500
+	case "SIGHT_WARD":
+		return "SIGHT_WARD", "假眼", 900
+	default:
+		return "YELLOW_TRINKET", "饰品眼", 900
+	}
+}
+
+func extractTimelineEvents(tl *rawTimeline, sideByID map[int]string, participants []contracts.ParticipantInfo, durationSec int) (
 	events []contracts.MatchEvent,
 	deaths map[int][]deathSpan,
 	itemsByID map[int][]contracts.ItemEvent,
+	wardKills []wardKillRecord,
 ) {
 	events = make([]contracts.MatchEvent, 0, 64)
 	deaths = make(map[int][]deathSpan)
 	itemsByID = make(map[int][]contracts.ItemEvent)
+	wardKills = make([]wardKillRecord, 0, 16)
 
 	champByID := make(map[int]string, len(participants))
 	for _, p := range participants {
@@ -668,6 +818,14 @@ func extractTimelineEvents(tl *rawTimeline, sideByID map[int]string, participant
 				if actor == 0 {
 					actor = ev.ParticipantID
 				}
+				wardType, wardLabel, radius := normalizeWardType(ev.WardType)
+				expiresAt := tsSec + 90
+				switch wardType {
+				case "CONTROL_WARD":
+					expiresAt = durationSec + 60
+				case "BLUE_TRINKET":
+					expiresAt = tsSec + 60
+				}
 				events = append(events, contracts.MatchEvent{
 					Id:           nextID("ward", tsSec),
 					TimestampSec: tsSec,
@@ -676,7 +834,28 @@ func extractTimelineEvents(tl *rawTimeline, sideByID map[int]string, participant
 					ActorId:      actor,
 					X:            x,
 					Y:            y,
-					LabelCn:      "布置视野",
+					LabelCn:      wardLabel,
+					WardType:     wardType,
+					ExpiresAtSec: expiresAt,
+					VisionRadius: radius,
+				})
+
+			case "WARD_KILL":
+				killer := ev.KillerID
+				if killer == 0 {
+					killer = ev.ParticipantID
+				}
+				normType := ""
+				rawWT := strings.ToUpper(strings.TrimSpace(ev.WardType))
+				if rawWT != "" && rawWT != "UNDEFINED" {
+					normType, _, _ = normalizeWardType(rawWT)
+				}
+				wardKills = append(wardKills, wardKillRecord{
+					tsSec:      tsSec,
+					killerSide: sideByID[killer],
+					wardType:   normType,
+					x:          x,
+					y:          y,
 				})
 
 			case "ITEM_PURCHASED":
@@ -709,7 +888,82 @@ func extractTimelineEvents(tl *rawTimeline, sideByID map[int]string, participant
 	sort.SliceStable(events, func(i, j int) bool {
 		return events[i].TimestampSec < events[j].TimestampSec
 	})
-	return events, deaths, itemsByID
+	return events, deaths, itemsByID, wardKills
+}
+
+func snapZeroCoordWards(events []contracts.MatchEvent, samples []contracts.TimelineSample) {
+	if len(samples) == 0 {
+		return
+	}
+	for i := range events {
+		if events[i].Type != "WARD" || (events[i].X != 0 || events[i].Y != 0) || events[i].ActorId <= 0 {
+			continue
+		}
+		targetSec := events[i].TimestampSec
+		best := samples[0]
+		bestDist := absInt(best.TimestampSec - targetSec)
+		for _, s := range samples[1:] {
+			if d := absInt(s.TimestampSec - targetSec); d < bestDist {
+				best = s
+				bestDist = d
+			}
+		}
+		for _, ps := range best.Participants {
+			if ps.ParticipantId == events[i].ActorId {
+				events[i].X = ps.X
+				events[i].Y = ps.Y
+				break
+			}
+		}
+	}
+}
+
+func applyWardKills(events []contracts.MatchEvent, wardKills []wardKillRecord) {
+	sort.SliceStable(wardKills, func(i, j int) bool {
+		return wardKills[i].tsSec < wardKills[j].tsSec
+	})
+	for _, wk := range wardKills {
+		enemySide := oppositeSide(wk.killerSide)
+		hasKillCoords := wk.x != 0 || wk.y != 0
+		bestIdx := -1
+		bestDist := math.MaxFloat64
+		bestTs := -1
+
+		for i := range events {
+			ev := &events[i]
+			if ev.Type != "WARD" {
+				continue
+			}
+			if ev.TimestampSec > wk.tsSec || ev.ExpiresAtSec <= wk.tsSec {
+				continue
+			}
+			if enemySide != "" && ev.Side != "" && ev.Side != enemySide {
+				continue
+			}
+			hasWardCoords := ev.X != 0 || ev.Y != 0
+			if hasKillCoords && hasWardCoords {
+				dist := math.Hypot(ev.X-wk.x, ev.Y-wk.y)
+				if dist <= 550.0 && (dist < bestDist || (dist == bestDist && ev.TimestampSec > bestTs)) {
+					bestIdx = i
+					bestDist = dist
+					bestTs = ev.TimestampSec
+				}
+			} else {
+				// Fallback when either side lacks coordinates: match by wardType (if specified)
+				// and prefer the most recently placed active enemy ward.
+				if wk.wardType != "" && ev.WardType != wk.wardType {
+					continue
+				}
+				if ev.TimestampSec >= bestTs {
+					bestIdx = i
+					bestTs = ev.TimestampSec
+				}
+			}
+		}
+		if bestIdx >= 0 {
+			events[bestIdx].ExpiresAtSec = wk.tsSec
+		}
+	}
 }
 
 func interpolateTimelineSamples(

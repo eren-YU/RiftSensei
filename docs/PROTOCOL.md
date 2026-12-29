@@ -1,4 +1,4 @@
-# RiftSensei 架构与协议规范（v1.2）
+# RiftSensei 架构与协议规范（v1.3）
 
 本文档定义 RiftSensei 单二进制复盘引擎的内部架构、本地 HTTP / SSE API 契约、LCU / SGP 集群发现与 `.rofl` 原生解析、官方 3D 回放导播与跟随协议、5 网关流式 BYOK 工具调用、桌面运行时行为与双重零封安全模型。
 
@@ -45,17 +45,17 @@ flowchart LR
 | 目录 | 职责 |
 | --- | --- |
 | `internal/contracts` | 前后端共享的规范 JSON / SSE 数据契约（camelCase） |
-| `internal/gamedata` | 离线内置 170+ 英雄与 180–200+ S16 装备元数据、合成路径递归消解（`ResolveInventoryAtTime`）与 LCU 运行时动态同步 |
-| `internal/riotclient` | 跨平台 LCU 发现、10 国服 + 16 外服 SGP 映射、后台热监听（`Watcher`）、首次连接战绩同步（`OnInitialMatches` / `SyncRecentSummaries`）、事件锚定轨迹重建、纯标准库 `.rofl` 解析器（`rofl.go`）、`.rofl` 下载等待与 10s 线性插值归一化 |
+| `internal/gamedata` | 离线内置 170+ 英雄、180–200+ S16 装备元数据、合成路径递归消解（`ResolveInventoryAtTime`）、召唤师技能 / 基石符文 / 饰品与段位中文映射（`summoners_runes.go`）及 LCU 运行时动态同步 |
+| `internal/riotclient` | 跨平台 LCU 发现（Windows 零黑框 `CreateToolhelp32Snapshot` + PID 缓存单次 CIM）、10 国服 + 16 外服 SGP 映射、后台热监听（`Watcher`）、首次连接战绩同步、独立只读召唤师侦察（`scout.go`）、事件锚定轨迹与眼位生命周期重建（`WARD_PLACED` + `WARD_KILL` 截断）、纯标准库 `.rofl` 解析器（`rofl.go`）与 10s 线性插值归一化 |
 | `internal/director` | 官方 `127.0.0.1:2999` Replay API 控制器、异步拉起等待（`SeekAsync`）、`250ms` 实时跟随（`StartLiveFollow`）、等距镜头映射与 `Config/game.cfg` 安全读写 |
-| `internal/pivots` | Logistic 胜率曲线 `wpPct`（`3.0..97.0`）与 Top-3 间隔 `>= 60s` 拐点检测 |
-| `internal/sandbox` | 离线 5 场 S16（26.24）10s 采样物理沙盒对局及静态演示导出（`DumpSandboxJSON`） |
+| `internal/pivots` | Logistic 胜率曲线 `wpPct`（`3.0..97.0`）、Top-3 间隔 `>= 60s` 拐点检测与确定性反事实推演双曲线（`counterfactual.go`） |
+| `internal/sandbox` | 离线 5 场 S16（26.24）10s 采样物理沙盒对局（含全员技能/符文/伤转/眼位）及静态演示导出（`DumpSandboxJSON`） |
 | `internal/assets` | 英雄、装备与峡谷小地图纹理本地缓存（`~/.riftsensei/assets-cache/`）及 `200 OK` SVG 离线兜底 |
 | `internal/store` | `~/.riftsensei/` 原子持久化（`config.json`、`preferences.json`、`rules.json`、`audits.json`、`matches/*.json`）与 `.env` 环境变量凭证自动发现 |
 | `internal/byok` | 5 网关统一流式 Tool Calling 循环（6 项工具）、模型别名归一化、思考链透传、规则提纯、纯语义审片（`RunSemanticAuditWithPrefs`）与单帧诊断（`AnalyzeFrameWithPrefs`） |
-| `internal/desktop` | 跨平台单实例唤醒探测（校验 `appSignature == "riftsensei"`）、零 CGO 纯 Win32 系统托盘（`tray_windows.go`）与开机静默自启（`autostart_windows.go`） |
+| `internal/desktop` | 跨平台单实例唤醒探测（校验 `appSignature == "riftsensei"`）、隐藏子进程与原生 `ShellExecuteW` 浏览器唤起（`proc_windows.go`）、零 CGO 纯 Win32 系统托盘（`tray_windows.go`）与开机静默自启（`autostart_windows.go`） |
 | `packaging/windows` | 纯 Go 标准库生成多分辨率 `.ico` 与 DPI 感知 AMD64 PE/COFF `.syso` 资源（`gen_syso.go`） |
-| `web` | React 19 + TypeScript + Vite 前端，构建输出至 `internal/webui/dist/` 或 `dist-pages/` |
+| `web` | React 19 + TypeScript + Vite 前端（`manualChunks` 分包：`vendor-react`、`vendor-icons`、`byok-engine`），构建输出至 `internal/webui/dist/` 或 `dist-pages/` |
 
 ### 本地数据目录（`~/.riftsensei/`）
 
@@ -79,11 +79,13 @@ flowchart LR
 | `GET` | `/api/status` | — | `EngineStatus`（连接模式、热监听、归档数、跟随状态、凭证来源、`appSignature`） |
 | `GET` | `/api/events` | — | `text/event-stream` SSE 实时事件流（推送 `LiveServerEvent`） |
 | `GET` | `/api/matches` | — | `MatchSummary[]`（存在实机对局时自动隐藏 5 场沙盒演示，可通过 `showSandboxMatches` 重新显示） |
-| `GET` | `/api/matches/{matchId}` | — | `MatchDetail`（含 10s 采样帧、事件、Top-3 拐点与已保存审片标记；`.rofl` 仅元数据条目在客户端连线时按需升级为完整轨迹） |
-| `POST` | `/api/matches/sync` | — | 主动触发 LCU/SGP 战绩同步与本地 `.rofl` 目录扫描，重置瞬态补全失败缓存并唤醒后台补全器，返回 `SyncMatchesResponse` |
-| `POST` | `/api/matches/import` | `MatchDetail`、原始 SGP/LCU JSON 或 `{ matches: [...] }` | 归一化并补充 `WP(t)` / 拐点，加载并归档，返回结果 |
-| `POST` | `/api/matches/import-rofl` | 原始 `.rofl` 二进制（配 `X-Rofl-Filename`）或 `{ fileName, dataBase64 }`（上限 `80 MiB`） | 纯 Go 标准库有界解析（`< 1 MiB` 扫描窗口）；在线时优先升级为 SGP/LCU 完整轨迹，离线保留 `roflMetadataOnly: true` 战绩与双端点边界帧 |
-| `GET` | `/api/evolution` | — | `EvolutionSummary`（多场死亡热力点、高未花金币阵亡、按时间排列的 `GD@14` 趋势、信条违背榜与 `unauditedMatchIds` 待回溯清单） |
+| `GET` | `/api/matches/{matchId}` | — | `MatchDetail`（含 10s 采样帧、事件、眼位生命周期、Top-3 拐点与反事实分支、已保存审片标记；`.rofl` 仅元数据条目在客户端连线时按需升级为完整轨迹） |
+| `GET` | `/api/scout/summoner?name=<GameName#Tag>&limit=20` | — | **独立只读**同大区召唤师侦察（返回 `SummonerScoutResponse`：段位与近期战绩列表）；LCU 离线或沙盒模式返回 HTTP `503`，**绝不写入个人归档或 `G` 进化统计** |
+| `GET` | `/api/scout/matches/{matchId}?puuid=...&gameId=...` | — | **独立只读**拉取指定侦察对局详情（以目标 `puuid` 为焦点视角，`summary.source: "scout"`，含拐点与反事实曲线）；**绝不混入个人列表、归档或 `G` 进化统计** |
+| `POST` | `/api/matches/sync` | — | 主动触发 LCU/SGP 战绩同步与本地 `.rofl` 目录扫描（共用 `Server.SyncNow`），重置瞬态补全失败缓存并唤醒后台补全器，返回 `SyncMatchesResponse` |
+| `POST` | `/api/matches/import` | `MatchDetail`、原始 SGP/LCU JSON 或 `{ matches: [...] }` | 归一化并补充 `WP(t)` / 拐点 / 反事实分支，加载并归档，返回结果 |
+| `POST` | `/api/matches/import-rofl` | 原始 `.rofl` 二进制（配 `X-Rofl-Filename`）或 `{ fileName, dataBase64 }`（上限 `80 MiB`） | 纯 Go 标准库有界解析（`< 1 MiB` 扫描窗口，提取技能/符文/饰品/输出/承伤/视野）；在线时优先升级为 SGP/LCU 完整轨迹，离线保留 `roflMetadataOnly: true` 战绩与双端点边界帧 |
+| `GET` | `/api/evolution` | — | `EvolutionSummary`（多场死亡热力点、高未花金币阵亡、按时间排列的 `GD@14` 趋势、信条违背榜、`unauditedMatchIds` 待回溯清单与零 Token 确定性 `practiceBrief` 刻意练习课题） |
 | `POST` | `/api/matches/{matchId}/semantic-audit` | — | 调用用户 BYOK 网关执行纯语义审片（`MaxTokens: 4096`，注入可选 `mainRole` 与 `coachNote`），保存并返回 `RuleAuditMark[]`；未配置（除 Ollama）返回 HTTP `400` |
 | `POST` | `/api/matches/{matchId}/ai-frame` | `FrameAnalysisRequest` | 截取 `±20s` 10 人位置/装备/事件上下文，调用 BYOK（`JSONMode: true`，注入可选 `mainRole` 与 `coachNote`）返回 `FrameAnalysisResponse` |
 | `POST` | `/api/director/seek` | `DirectorCommand` | 调度 Replay API、`SeekAsync`（下载 `.rofl` 并轮询等待；LCU 不可用时支持 Windows 直启本地 `.rofl`）或沙盒模拟，返回 `DirectorResponse` |
@@ -136,9 +138,61 @@ EngineStatus {
 
 MatchSummary {
   // ...核心字段见 types.go
-  source?: "sandbox" | "live" | "rofl" | "import";
+  source?: "sandbox" | "live" | "rofl" | "import" | "scout";
   roflMetadataOnly?: boolean;    // 离线 .rofl 仅载入战绩与边界帧，无 10s 空间轨迹
   roflPath?: string;
+}
+
+ParticipantInfo {
+  // ...基础信息与 itemEvents 见 types.go
+  spell1Id?: number; spell2Id?: number;
+  spell1NameCn?: string; spell2NameCn?: string;
+  keystoneId?: number; keystoneNameCn?: string;
+  trinketItemId?: number; trinketNameCn?: string; // 第 7 格饰品槽位
+  damageDealt?: number;
+  damageSharePct?: number;       // 队内伤害占比 %
+  damagePerGoldPct?: number;     // 伤转率 = damageDealt / max(1, finalGold) * 100
+  damageTaken?: number;
+  visionScore?: number;
+  finalGold?: number;
+}
+
+MatchEvent {
+  // ...基础坐标与事件字段见 types.go
+  wardType?: "YELLOW_TRINKET" | "CONTROL_WARD" | "SIGHT_WARD" | "BLUE_TRINKET";
+  expiresAtSec?: number;         // 由 WARD_KILL 提前截断以还原真实视野消失时刻
+  visionRadius?: number;         // 蓝饰品 500，其余眼位 900
+}
+
+CounterfactualPoint { timestampSec: number; wpPct: number; }
+CounterfactualBranch {
+  titleCn: string; summaryCn: string;
+  actualWpAfter: number; optimalWpAfter: number;
+  recoveredWp: number; goldSwing60s: number;
+  samples: CounterfactualPoint[]; // [t-10s..t+90s] 10s 步长，从 t-10s 真实 WP 分叉
+}
+
+PivotPoint {
+  // ...rank / timestampSec / deltaWp / headlineCn / vectors 等见 types.go
+  counterfactual?: CounterfactualBranch;
+}
+
+DeliberatePracticeBrief {
+  headlineCn: string; actionCn: string; evidenceCn: string;
+  focusScope: string; severity: "high" | "medium" | "calm";
+}
+
+SummonerRankedEntry {
+  queueType: string; queueLabelCn: string;
+  tier: string; tierCn: string; division?: string;
+  leaguePoints: number; wins: number; losses: number; winRatePct: number;
+}
+
+SummonerScoutResponse {
+  puuid: string; summonerName: string; summonerLevel: number;
+  profileIconId: number; sgpServerId: string;
+  ranked: SummonerRankedEntry[];
+  matches: MatchSummary[];       // source: "scout"，与个人归档完全隔离
 }
 
 AppPreferences {
@@ -182,6 +236,7 @@ EvolutionSummary {
   deaths: EvolutionDeathPoint[];
   trends: EvolutionMatchTrend[];
   ruleStats: EvolutionRuleStat[];
+  practiceBrief?: DeliberatePracticeBrief; // 零 Token 确定性「下局唯一刻意练习课题」
 }
 
 TacticalRule {
@@ -243,7 +298,15 @@ ClientAction {
 }
 ```
 
-其余契约（`MatchDetail`、`ParticipantInfo`、`ItemEvent`、`TimelineSample`、`ParticipantSample`、`MatchEvent`、`PivotPoint`、`TacticalVector`、`DirectorCommand`、`DirectorResponse`、`ByokConfig`、`ByokConfigInput`、`ByokTestResponse`、`ChatMessage`、`ChatRequest`、`ChatTurnResponse`、`DistillRequest`、`StorageClearRequest`、`StorageClearResponse`、`RulesImportRequest`、`EvolutionDeathPoint`、`EvolutionMatchTrend`、`EvolutionRuleStat`、`EvolutionViolationRef`）以 [types.go](../internal/contracts/types.go) 为唯一事实来源。
+其余契约（`MatchDetail`、`ItemEvent`、`TimelineSample`、`ParticipantSample`、`TacticalVector`、`DirectorCommand`、`DirectorResponse`、`ByokConfig`、`ByokConfigInput`、`ByokTestResponse`、`ChatMessage`、`ChatRequest`、`ChatTurnResponse`、`DistillRequest`、`StorageClearRequest`、`StorageClearResponse`、`RulesImportRequest`、`EvolutionDeathPoint`、`EvolutionMatchTrend`、`EvolutionRuleStat`、`EvolutionViolationRef`）以 [types.go](../internal/contracts/types.go) 为唯一事实来源。
+
+### 2.1 v1.3 空间分析、视野与侦察引擎语义
+
+- **极简反事实推演（`PivotPoint.counterfactual`）**：零滑块预设双曲线，由 `internal/pivots/counterfactual.go` 基于 `wp.go` 的 `rawWinProb` 确定性生成 `[t-10s..t+90s]`（10s 步长）的「实际发生 vs 最优止损置换」对比曲线。负拐点模拟止损避战（回收约 55%–75% 胜率冲击），正拐点模拟错失机会基线对照（对比收益 45%–65%）。前端 `FinalCutTimeline` 仅在激活拐点时以翠绿虚线叠加显示，并附带 `60s` 经济 / WP 差值摘要。
+- **纯盲第一视角战争迷雾（快捷键 `V`）**：严格二态切换（`全亮上帝视角 ↔ 纯盲第一视角`）。视野圆集合覆盖存活友方英雄（`1350`）、存活友方防御塔（`1100`）、己方基地泉水（`2100`）与有效友方眼位（蓝饰品 `500`，其余 `900`；由 `WARD_PLACED` 写入生命周期并结合 `WARD_KILL` 截断 `expiresAtSec`）。视野外敌方英雄完全隐藏（不渲染头像、血条与实时尾迹），并回溯最多 `45s` 绘制克制的 `最后露头 · Xs前` 虚线标记。
+- **10 人全量出装、伤转指标与英雄对位微图**：`ParticipantInfo` 补齐双召唤师技能、基石符文、第 7 格饰品槽、输出与队内占比、伤转率（`damageDealt / max(1, finalGold) * 100`）、承伤与视野分；`Tab` 浮层支持双模式切换（`实时快照 | 伤转与视野`）。2D 舞台内嵌可折叠双英雄对位微图（Matchup Micro-Chart），对比焦点英雄与同路对手（或任意点击选中的英雄）的实时 `Δ经济`、`Δ等级`、`Δ补刀` 与全场经济差曲线。
+- **静态刻意练习课题（`G` 进化画像）**：零 Token 确定性诊断卡 `practiceBrief` 固定展示于 `G` 视图右上角顶部（按高未花金币阵亡占比 `>= 30%` → 榜首违背信条 → 死亡时段集中度 → 平稳巩固四级优先级生成），支持一键存入战术信条，无弹窗、无托盘通知。
+- **独立只读召唤师侦察（快捷键 `S`）**：经 `/api/scout/summoner`（`alias/lookup` 优先，回退 `summoners?name=`）与 `/api/scout/matches/{matchId}` 只读查询同大区目标玩家战绩并临时载入舞台（标记 `source: "scout"`），严禁写入 `s.matches`、`s.summaries` 或磁盘归档，确保个人战绩库与 `G` 进化画像零污染。
 
 ---
 
@@ -254,7 +317,7 @@ ClientAction {
 `internal/riotclient` 通过纯只读方式发现本地 League 客户端认证参数（`port`、`token`、`protocol`）：
 
 1. **Lockfile 解析**：读取默认安装路径下的 `lockfile`，按 `process:pid:port:token:protocol` 格式提取本地回环端口与 Basic 认证密码（用户名固定为 `riot`）。
-2. **Windows 进程命令行发现**：当无 `lockfile` 或权限受限时，通过 PowerShell / CIM 读取 `LeagueClientUx.exe` 启动参数中的 `--app-port=` 与 `--remoting-auth-token=`。
+2. **Windows 零黑框进程发现（`discovery_windows.go`）**：当无 `lockfile` 或权限受限时，先通过纯 Win32 `CreateToolhelp32Snapshot(0x00000002, 0)` / `Process32FirstW` / `Process32NextW` 扫描 `LeagueClientUx.exe`（**零 `OpenProcess`**）；客户端未运行时立即返回 `ErrLCUNotFound`（**零 PowerShell 轮询**）；仅在首次发现新 PID 时执行**一次** PID 缓存的 CIM 命令行读取，且所有子进程强制注入 `HideWindow: true` 与 `CreationFlags: 0x08000000`（`CREATE_NO_WINDOW`）。连接后通过 `LCUAuth.RootInstallDir()` 自动从 `LeagueClient` 子目录推导 WeGame 安装根目录，同步更新 `game.cfg` 与 `Replays` 探测路径（`Server.SetDetectedInstallDir`）。
 3. **后台热监听（`Watcher`）**：每 `3s` 轮询客户端状态——支持先开工作台后开客户端的自动挂载，客户端关闭时干净断开；处于 `InProgress` 对局中时静默休眠（零对局内干扰），并在 `EndOfGame` 后 `3s` 内自动拉取新战绩并经 `/api/events` 推送 `match_added`（若用户开启 `autoPostGameAudit` 且已配置 BYOK 与启用信条，后台自动触发纯语义审片并推送 `audit_done`）。
 4. **首次连接历史同步与后台节流补全（`internal/server/sync.go`）**：客户端首次连接时按 `historySyncLimit`（`10` / `20` / `50`，默认 `20`）通过 `OnInitialMatches` 与 `RegisterSummaries` 注册最近对局摘要，存在任意实机对局后自动隐藏 5 场内置沙盒（可在设置中开启 `showSandboxMatches` 恢复显示）；后台补全 worker 以 `1.5s` 间隔逐场拉取完整 10s 空间轨迹并归档，对局 `InProgress` 期间自动暂停。
 5. **纯标准库 `.rofl` 原生解析与本地发现（`internal/riotclient/rofl.go`）**：仅校验 `RIOT` 魔数并对文件头/尾各执行最高 `512 KiB` 有界扫描（`< 1 MiB` 内存占用，即使面对 60 MB 回放文件），兼容 ROFL v1 头部元数据偏移与 ROFL2 JSON 扫描。启动与同步时自动扫描系统与自定义 `Replays` 目录；支持窗口拖拽上传（`POST /api/matches/import-rofl`）。LCU/SGP 在线时优先升级为完整 10s 空间轨迹，离线时优雅降级为 `roflMetadataOnly: true`（保留战绩、装备与双端点边界帧），且在 Windows 下 LCU 不可用时支持直启 `League of Legends.exe <roflPath> -UseRads` 回放。
@@ -391,8 +454,8 @@ Riot 回放接口要求 `Config/game.cfg` 中存在 `[General] -> EnableReplayAp
 ## 5. 桌面运行时行为
 
 - **单实例唤醒（`internal/desktop/singleinstance.go`）**：启动时快速探测 `127.0.0.1` 端口范围内的 `/api/status`，仅当响应校验通过 `appSignature == "riftsensei"`（或匹配的模式/集群字段）时打开已有工作台标签页并退出新进程，避免重复常驻后台进程。
-- **Windows 无黑框托盘与静默开机自启（`internal/desktop/tray_windows.go`、`autostart_windows.go`）**：发布包以 `CGO_ENABLED=0` + `-H=windowsgui` 编译，内嵌 `packaging/windows/gen_syso.go` 生成的多分辨率图标与 DPI 感知 manifest；通过纯 Win32 syscall 提供精简双项托盘菜单（「打开 RiftSensei 工作台」/「退出后台引擎」），配合 `POST /api/admin/shutdown` 优雅退出。启用 `launchAtLogin` 后通过零 CGO `advapi32.dll` 写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\RiftSensei`（附加 `--no-open` 静默驻留托盘，无需 UAC 提权）；非 Windows 平台编译为安全空操作（`tray_other.go`、`autostart_other.go`）。
-- **启动打开浏览器偏好**：`openBrowserOnLaunch`（默认 `true`）控制每次启动是否自动唤起默认浏览器标签页。
+- **Windows 无黑框托盘、原生浏览器唤起与静默开机自启（`proc_windows.go`、`tray_windows.go`、`autostart_windows.go`）**：发布包以 `CGO_ENABLED=0` + `-H=windowsgui` 编译，内嵌 `packaging/windows/gen_syso.go` 生成的多分辨率图标与 DPI 感知 manifest。浏览器打开通过 Win32 `shell32.dll -> ShellExecuteW` 原生调用（零 `rundll32.exe` 子进程），所有辅助 `exec.Cmd` 均经 `desktop.ConfigureHiddenCommand` 设置 `CREATE_NO_WINDOW`。系统托盘支持**左键单击即时唤醒**工作台，右键提供三项菜单（「打开 RiftSensei 工作台」/「**立即同步最新战绩**」（调用 `Server.SyncNow`）/「退出后台引擎」），配合 `POST /api/admin/shutdown` 优雅退出。启用 `launchAtLogin` 后通过零 CGO `advapi32.dll` 写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\RiftSensei`（附加 `--no-open` 静默驻留托盘，无需 UAC 提权）；非 Windows 平台编译为安全空操作（`proc_other.go`、`tray_other.go`、`autostart_other.go`）。
+- **启动打开浏览器偏好与手动版本检查**：`openBrowserOnLaunch`（默认 `true`）控制每次启动是否自动唤起默认浏览器标签页。前端通过 Vite `manualChunks` 拆分为 `vendor-react`、`vendor-icons`、`byok-engine` 控制包体体积；设置中心「系统与关于」仅在用户点击 **`检查新版本`** 时主动请求 GitHub Releases API（零自动后台联网检测）。
 
 ---
 

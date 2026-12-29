@@ -80,9 +80,10 @@ type Server struct {
 	hydrateWake    chan struct{}
 	hydratingCount atomic.Int32
 
-	mu              sync.RWMutex
-	listenAddr      string
-	lcuClient       *riotclient.Client
+	mu                   sync.RWMutex
+	listenAddr           string
+	detectedInstallDir   string
+	lcuClient            *riotclient.Client
 	lcuConnected    bool
 	sgpServerID     string
 	summonerName    string
@@ -282,6 +283,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/matches/{matchId}/semantic-audit", s.handleSemanticAudit)
 	mux.HandleFunc("POST /api/matches/{matchId}/ai-frame", s.handleAIFrame)
 	mux.HandleFunc("GET /api/evolution", s.handleGetEvolution)
+	mux.HandleFunc("GET /api/scout/summoner", s.handleScoutSummoner)
+	mux.HandleFunc("GET /api/scout/matches/{matchId}", s.handleScoutMatchDetail)
 
 	mux.HandleFunc("POST /api/director/seek", s.handleDirectorSeek)
 	mux.HandleFunc("POST /api/director/enable-cfg", s.handleDirectorEnableCfg)
@@ -864,6 +867,13 @@ func (s *Server) prepareMatch(m contracts.MatchDetail) contracts.MatchDetail {
 	}
 	if len(m.Pivots) == 0 && len(m.Samples) > 0 {
 		m.Pivots = pivots.DetectTopPivots(&m)
+	}
+	if len(m.Samples) > 0 {
+		for i := range m.Pivots {
+			if m.Pivots[i].Counterfactual == nil {
+				m.Pivots[i].Counterfactual = pivots.ComputeCounterfactual(&m, m.Pivots[i])
+			}
+		}
 	}
 	m.Summary.PivotCount = len(m.Pivots)
 	return m

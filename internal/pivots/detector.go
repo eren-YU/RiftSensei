@@ -146,12 +146,19 @@ func DetectTopPivots(detail *contracts.MatchDetail) []contracts.PivotPoint {
 		return selected[i].timestampSec < selected[j].timestampSec
 	})
 
+	cfDetail := &contracts.MatchDetail{
+		Summary:      detail.Summary,
+		Participants: detail.Participants,
+		Samples:      samples,
+		Events:       detail.Events,
+	}
+
 	pivots := make([]contracts.PivotPoint, 0, len(selected))
 	for idx, ctx := range selected {
 		headline := clampRunes(buildHeadline(ctx), maxHeadlineRunes)
 		detailText := buildDetail(ctx)
 		vectors := buildVectors(ctx)
-		pivots = append(pivots, contracts.PivotPoint{
+		p := contracts.PivotPoint{
 			Rank:               idx + 1,
 			TimestampSec:       ctx.timestampSec,
 			DeltaWp:            round1(ctx.deltaWp),
@@ -163,7 +170,9 @@ func DetectTopPivots(detail *contracts.MatchDetail) []contracts.PivotPoint {
 			PreRollSec:         defaultPreRoll,
 			RecommendedSpeed:   defaultSpeed,
 			Vectors:            vectors,
-		})
+		}
+		p.Counterfactual = ComputeCounterfactual(cfDetail, p)
+		pivots = append(pivots, p)
 	}
 
 	return pivots

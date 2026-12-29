@@ -1,11 +1,9 @@
 package riotclient
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -28,6 +26,39 @@ type LCUAuth struct {
 	Source       string `json:"source"` // "lockfile" | "cmdline"
 	LockfilePath string `json:"lockfilePath,omitempty"`
 	InstallDir   string `json:"installDir,omitempty"`
+}
+
+// RootInstallDir returns the root League installation directory.
+// If InstallDir ends with LeagueClient (case-insensitive), its parent directory
+// is returned so Config/game.cfg and Replays/ resolve correctly on WeGame installs.
+func (a *LCUAuth) RootInstallDir() string {
+	if a == nil {
+		return ""
+	}
+	dir := strings.TrimSpace(a.InstallDir)
+	if dir == "" {
+		return ""
+	}
+	trimmed := strings.TrimRight(dir, `/\`)
+	if trimmed == "" {
+		return dir
+	}
+	lastSep := strings.LastIndexAny(trimmed, `/\`)
+	if lastSep < 0 {
+		return dir
+	}
+	base := trimmed[lastSep+1:]
+	if !strings.EqualFold(base, "LeagueClient") {
+		return dir
+	}
+	parent := trimmed[:lastSep]
+	if parent == "" {
+		return trimmed[:1]
+	}
+	if len(parent) == 2 && parent[1] == ':' {
+		return parent + string(trimmed[lastSep])
+	}
+	return parent
 }
 
 var (
@@ -230,23 +261,4 @@ func DiscoverLCUWithPaths(paths []string) (*LCUAuth, error) {
 		return auth, nil
 	}
 	return nil, ErrLCUNotFound
-}
-
-// discoverWindowsCmdLine inspects LeagueClientUx.exe via PowerShell Get-CimInstance.
-// Pure stdlib exec with zero CGO so it compiles cleanly on both darwin and windows.
-func discoverWindowsCmdLine(timeout time.Duration) (*LCUAuth, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	psScript := `$p = Get-CimInstance Win32_Process -Filter "Name='LeagueClientUx.exe'" | Select-Object -First 1 -ExpandProperty CommandLine; if ($p) { Write-Output $p }`
-	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, ErrLCUNotFound
-	}
-	cmdline := strings.TrimSpace(string(out))
-	if cmdline == "" {
-		return nil, ErrLCUNotFound
-	}
-	return ParseCommandLineAuth(cmdline)
 }
